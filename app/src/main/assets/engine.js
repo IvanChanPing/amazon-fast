@@ -1,0 +1,584 @@
+// Runs inside Amazon's own page, in Android's normal web engine, before the page's own scripts. It only READS what the page shows
+// and presses the page's own buttons when the person pressed ours. It changes nothing about how the page or its checks work.
+(function () {
+  if (window.top !== window || !window.fastOut || window.fastDo) return;
+  const send = o => { try { window.fastOut.postMessage(JSON.stringify(o)); } catch (e) {} };
+  const one = (root, css) => root ? root.querySelector(css) : null;
+  const text = e => {
+    if (!e) return '';
+    let out = '';
+    (function walk(n) {
+      for (const c of n.childNodes) {
+        if (c.nodeType === 3) out += c.data;
+        else if (c.nodeType === 1 && !/^(SCRIPT|STYLE|NOSCRIPT)$/.test(c.tagName)) {
+          if (/^(DIV|LI|BR|P)$/.test(c.tagName)) out += ' ';
+          walk(c);
+        }
+      }
+    })(e);
+    return out.replace(/\s+/g, ' ').trim();
+  };
+  const attr = (e, n) => (e && e.getAttribute(n)) || '';
+  const stars = s => (/([\d.]+) out of/.exec(s) || ['', ''])[1];
+  const price = e => {
+    if (!e) return '';
+    const whole = text(one(e, '.a-price-whole')).replace(/\.$/, '');
+    if (!whole) return text(one(e, '.a-offscreen'));
+    const f = text(one(e, '.a-price-fraction'));
+    return text(one(e, '.a-price-symbol')) + whole + (f ? '.' + f : '');
+  };
+  const done = () => document.readyState !== 'loading';
+  // The same photo in another size, without the empty space that Amazon adds round it in lists: so it has the shape of the big one on the product page.
+  const cut = (u, size) => u.replace(/(\/images\/I\/[^/]+?)\.(?:_[^/]*_\.)?(\w+)$/, `$1._AC_UF${size}_FMwebp_QL65_.$2`);
+
+  function kind() {
+    const p = location.pathname;
+    if (/^\/ap\//.test(p)) return 'signin';
+    if (/checkout|\/gp\/buy\//.test(p)) return 'checkout';
+    if (/^\/s(\/|$)/.test(p) || (/\/b(\/|$)/.test(p) && document.querySelector('[data-component-type="s-search-result"]'))) return 'search'; // "Brand: X" leads to /X/b/..., a list like any other
+    if (/^\/stores\/.*page\/|^\/gp\/(bestsellers|new-releases|movers-and-shakers|most-wished-for|most-gifted)(\/|$)|\/zgbs(\/|$)/.test(p)) return 'shelf';
+    if (/\/dp\/|\/gp\/aw\/d\/|\/gp\/product\//.test(p)) return 'product';
+    if (/^\/gp\/aw\/c|^\/gp\/cart|^\/cart(\/|$)/.test(p)) return 'cart';
+    if (p === '/' || /^\/(ref=|gp\/aw\/h)/.test(p)) return 'home';
+    return 'other';
+  }
+
+  // Address of this page for the log: no product or page numbers, no brand, no category.
+  const place = () => location.pathname.replace(/[A-Z0-9-]{16,}/g, '#').replace(/^\/stores\/[^/]+\/page/, '/stores/#/page').replace(/^\/[^/]+\/(b|dp|zgbs)(\/.*)?$/, '/#/$1').replace(/^(\/gp\/(?:bestsellers|new-releases|movers-and-shakers|most-wished-for|most-gifted))\/.+/, '$1/#');
+
+  // Amazon writes a long name twice, whole and cut; this takes the whole one once.
+  const whole = e => text(one(e, '.a-truncate-full')) || text(e);
+
+  // Home page: the big pictures to swipe through, then cards with a heading and pictures that lead somewhere.
+  function home() {
+    const cards = [];
+    for (const c of document.querySelectorAll('.gwm-window-tile,.a-cardui')) {
+      if (c.parentElement.closest('.gwm-window-tile,.a-cardui') || c.classList.contains('gw-sign-in')) continue;
+      const big = c.classList.contains('gwm-window-tile'), head = one(c, 'h2,h3,h4,[role="heading"]'), more = one(c, '.a-cardui-header a[href]'), items = [];
+      for (const a of c.querySelectorAll('a[href]')) {
+        const img = one(a, 'img'), src = img ? attr(img, 'src').startsWith('http') ? attr(img, 'src') : attr(img, 'data-src') : '';
+        if (!/^https/.test(src) || !/\/images\//.test(src) || items.some(i => i.photo === src)) continue;
+        items.push({ name: big ? '' : text(one(a, '.a-truncate-full')) || attr(a, 'aria-label') || attr(img, 'alt'), url: a.href, photo: src, price: price(one(a, '.a-price')) });
+        if (items.length >= (big ? 1 : 16)) break;
+      }
+      if (!items.length) continue;
+      const card = { big, title: whole(head), sub: text(one(c, '.wdSubTitle')), light: !!one(c, '[class*="themingTextColorWhite"]'), url: more ? more.href : '', ad: /Sponsored/.test(text(c)), items };
+      if (!cards.some(o => o.items[0].photo === items[0].photo)) cards.push(card);
+    }
+    return { cards };
+  }
+
+  // The round buttons above the results. A button with choices has them in `options`; one without is a single tap.
+  function filters() {
+    const out = [], name = a => (attr(a, 'aria-label').replace(/^(Apply|Remove|Clear)( the)? /, '').replace(/ filter to .*$/, '') || text(a));
+    const pick = a => ({ name: name(a), url: a.href, on: !/pill-not-selected/.test(attr(a, 'class')) });
+    for (const e of document.querySelectorAll('.sf-rib30-dropdown-main-container a.sf-rib30-dropdown-pill-option,.sf-rib30-dropdown-main-container .sf-rib30-dropdown-popup')) {
+      if (e.tagName === 'A') {
+        if (!e.closest('.sf-rib30-dropdown-popup')) out.push({ ...pick(e), options: [] });
+      } else {
+        const options = [...e.querySelectorAll('a.sf-rib30-dropdown-pill-option')].map(pick).filter(o => o.name);
+        if (options.length) out.push({ name: attr(one(e, '.sf-rib30-dropdown-popup-title'), 'aria-label'), url: '', on: options.some(o => o.on), options });
+      }
+    }
+    return out.filter((f, n) => f.name && out.findIndex(o => o.name === f.name) === n);
+  }
+
+  // Amazon's filter page: names at the left, for each its groups of choices. It is part of the results page and does not change, so it is read
+  // and sent once. A choice that is on has the address that takes it away again.
+  let shelf = null;
+  function panel() {
+    if (shelf || !done()) return {};
+    const rows = [], panes = [...document.querySelectorAll('#sf-filters-vtabs .s-vtabs-content')];
+    for (const tab of document.querySelectorAll('#sf-filters-vtabs .s-vtabs-tab')) {
+      const pane = panes.find(p => p.id === tab.id), name = text(one(tab, 'span.a-size-small') || tab), groups = []; // the span only: a number of chosen ones may stand behind it
+      for (const a of pane ? pane.querySelectorAll('a.sf-filter-floatbox[href],a.sf-exploration-container[href]') : []) {
+        const box = a.closest('.sf-refinements-panel'), head = text(one(box, '.sf-refinement-heading'));
+        const words = attr(a, 'aria-label').replace(/^(Apply|Remove|Clear)( the)? /, '').replace(/ filter to .*$/, '') || attr(one(a, '.sf-review-content'), 'aria-label') || text(a) || attr(one(a, 'img'), 'alt') || (one(a, '[class*="prime"]') ? 'Prime' : '');
+        if (!words) continue;
+        let g = groups[groups.length - 1];
+        if (!g || g.box !== box) groups.push(g = { box, name: head === name ? '' : head, url: '', on: false, options: [] });
+        if (!g.options.some(o => o.name === words)) g.options.push({ name: words, url: a.href, on: attr(a, 'aria-current') === 'true' || a.classList.contains('s-filter-item-selected') });
+      }
+      if (groups.length) rows.push({ name, url: '', on: false, options: groups.map(({ box, ...g }) => g) });
+    }
+    if (!rows.length) return {};
+    shelf = rows;
+    return { panel: rows, total: (/Show [\d,]+\+? results?/.exec([...document.querySelectorAll('[data-sf-rib30-dropdown-button-click]')].map(e => attr(e, 'data-sf-rib30-dropdown-button-click')).join(' ')) || [''])[0] };
+  }
+
+  const seen = new Map(); // results do not change once complete, so each is read only once
+  function search() {
+    const items = [];
+    for (const e of document.querySelectorAll('[data-component-type="s-search-result"][data-asin]')) {
+      const asin = attr(e, 'data-asin');
+      if (!asin) continue;
+      if (!seen.has(e)) {
+        if (!e.nextElementSibling && !done()) break; // still arriving
+        const h = one(e, 'h2'), img = one(e, '[data-cy="image-container"] img');
+        const count = [...e.querySelectorAll('span[aria-label$=" ratings"]')][0];
+        const bought = [...e.querySelectorAll('[data-cy="reviews-block"] span')].map(text)
+          .filter(t => /bought in past month$/.test(t)).sort((a, b) => a.length - b.length)[0] || '';
+        seen.set(e, {
+          asin, title: (attr(h, 'aria-label') || text(h)).replace(/^Sponsored Ad - /, ''), sponsored: /^Sponsored Ad/.test(attr(h, 'aria-label')),
+          price: price(one(e, '[data-cy="price-recipe"] .a-price')), typical: text(one(e, '[data-cy="price-recipe"] .a-text-price[data-a-strike="true"] .a-offscreen')), rating: stars(text(one(e, '.a-icon-alt'))),
+          reviews: attr(count, 'aria-label').replace(/ ratings$/, ''), bought, delivery: text(one(e, '[data-cy="delivery-block"]')),
+          badge: text(one(e, '.a-badge-text')),
+          photo: cut((attr(img, 'srcset').split(', ').pop() || '').split(' ')[0] || attr(img, 'src'), '525,789'),
+        });
+      }
+      items.push(seen.get(e));
+    }
+    const next = one(document, 'li.a-last a[href]') || one(document, 'a.s-pagination-next[href]');
+    const q = new URLSearchParams(location.search);
+    const first = one(document, '[data-component-type="s-search-result"] .s-card-container');
+    return {
+      items, next: next ? next.href : '', query: q.get('k') || '', page: +(q.get('page') || 1), filters: filters(), ...panel(),
+      none: document.readyState === 'complete' && !items.length && /No results for|use more general terms/i.test(text(document.body)), // Amazon itself found nothing
+      grid: !!first && !first.classList.contains('mobile-list-view'), // clothes come two in a row, cables one under the other, as Amazon decides
+      ideas: [...document.querySelectorAll('a.sf-exploration-container')].map(a => ({ name: attr(a, 'aria-label'), url: a.href })).filter((a, n, all) => a.name && all.findIndex(o => o.name === a.name) === n),
+    };
+  }
+
+  function photos() {
+    const out = [];
+    for (const e of document.querySelectorAll('#imageBlock_feature_div [data-a-hires]')) {
+      const id = attr(e, 'data-a-hires').split('._')[0];
+      const url = id + '._AC_UF894,1000_QL80_.jpg';
+      if (/\/images\/I\//.test(id) && !out.includes(url)) out.push(url);
+    }
+    return out;
+  }
+
+  // Sizes and colours stand in the page as data: names, values, and the product number of every combination ("0:6" = first size, 7th colour).
+  const data = key => { try { return JSON.parse(one(document, `script[data-a-state='{"key":"${key}"}']`).textContent); } catch (e) { return null; } };
+  function choices() {
+    for (const p of ['twister-plus-mobile-inline-twister', 'mobile-twister']) {
+      const main = data(p), keys = (data(p + '-dim-list') || {}).key, vals = data(p + '-dim-val-list'), asins = data(p + '-dims-to-asin-list');
+      if (!main || !main.selectedDimensions || !keys || !vals || !asins) continue;
+      const sel = main.selectedDimensions;
+      const drawn = [...document.querySelectorAll('[id^="inline-twister-row-"]')].map(e => e.id.slice(19)), place = k => (drawn.indexOf(k) + 1 || 99);
+      return keys.filter(k => Array.isArray(vals[k])).sort((a, b) => place(a) - place(b)).map(k => ({ // in the order the page shows them, colour first
+        name: (main.dimensionDisplayText || {})[k] || k.replace(/_name$/, '').replace(/_/g, ' '), now: String(vals[k][sel[k]] || ''),
+        options: vals[k].map((v, j) => {
+          const same = asins[keys.map(o => o === k ? j : sel[o]).join(':')]; // everything else as it is now, or else any with this value
+          const other = same || (Object.entries(asins).find(([c]) => +c.split(':')[keys.indexOf(k)] === j) || [])[1];
+          const box = document.getElementById(k + '_' + j), src = attr(one(box, 'img'), 'src');
+          return { asin: other || '', label: String(v), photo: /^https/.test(src) ? src : '', on: j === sel[k], note: text(one(box, '.twister_swatch_price')) };
+        }).filter(o => o.asin),
+      }));
+    }
+    return drawnChoices();
+  }
+  function drawnChoices() {
+    return [...document.querySelectorAll('[id^="inline-twister-row-"]')].map(row => ({
+      name: text(one(row, '[id^="inline-twister-dim-title-"] .a-color-secondary')) || row.id.replace('inline-twister-row-', '').replace(/_name$/, '').replace(/_/g, ' '),
+      now: text(one(row, '.inline-twister-dim-title-value')),
+      options: [...row.querySelectorAll('li.inline-twister-swatch[data-asin]:not(.swatch-prototype)')].filter(l => attr(l, 'data-asin')).map(l => ({
+        asin: attr(l, 'data-asin'), label: attr(one(l, 'img'), 'alt') || text(one(l, '.swatch-title-text')) || text(l).slice(0, 40),
+        photo: attr(one(l, 'img'), 'src'), on: !!one(l, '.a-button-selected'),
+      })),
+    })).filter(r => r.options.length > 1 || r.now);
+  }
+
+  // Any part of the page as a plain list: h heading, p text, li point, row name + value, img picture.
+  const HIDDEN = /(^|\s)(a-hidden|aok-hidden|a-offscreen|a-button|a-button-list|a-popover-preload)(\s|$)/;
+  function blocks(root, max) {
+    const out = [];
+    const put = (k, a, b) => {
+      const l = out[out.length - 1];
+      if (!a || /^(see (more|less|all.*)|show (more|less)|read more|learn more|report .*|›)$/i.test(a) || (l && l.k === k && l.a === a)) return;
+      out.push({ k, a, b: b || '' });
+    };
+    (function walk(e) {
+      if (out.length >= max || /^(SCRIPT|STYLE|NOSCRIPT|LINK|VIDEO|SVG|INPUT|SELECT|BUTTON|TEMPLATE)$/i.test(e.tagName)) return;
+      if ((HIDDEN.test(attr(e, 'class')) || /display:\s*none/.test(attr(e, 'style'))) && !e.classList.contains('product-overview-tab-content')) return;
+      if (/^H[1-6]$/.test(e.tagName)) return put('h', text(e));
+      if (e.tagName === 'IMG') {
+        const u = attr(e, 'data-src') || attr(e, 'src');
+        return put('img', /\/images\/(I\/|S\/aplus)/.test(u) ? u : '');
+      }
+      const two = e.tagName === 'TR' ? [...e.children] : e.classList.contains('a-row') ? [...e.children].filter(c => c.classList.contains('a-column')) : [];
+      if (two.length === 2 && !one(e, 'img')) return put('row', text(two[0]), text(two[1]));
+      if (!one(e, 'div,p,ul,ol,li,table,tr,h1,h2,h3,h4,h5,h6,img,section')) return put(e.closest('li') ? 'li' : 'p', text(e));
+      for (const c of e.childNodes) {
+        if (c.nodeType === 1) walk(c);
+        else if (c.nodeType === 3) put('p', c.data.replace(/\s+/g, ' ').trim());
+      }
+    })(root);
+    return out;
+  }
+
+  // Everything Amazon puts under the buy box, in its order. Not a list of known names, because every kind of product has other parts.
+  const OTHER = /twister|buy|cart|price|delivery|avail|wishlist|accessor|^uss|tellAmazon|compatib|promo|quickView|breadcrumb|SubNav|^sims|Related|review|video|imageBlock|compare|upsell|bundle|badge|holiday|olp|newerVersion|insights|title|sponsored|mobile-ads|AODIngress/i;
+  const NAMES = [[/overview/i, 'Details'], [/specification|techSpecs|detail/i, 'Product specifications'], [/bullets|facts/i, 'About this item'], [/description/i, 'Description'], [/inTheBox/i, "What's in the box"], [/gallery/i, 'Product image gallery']];
+  const FEATURE = '[id$="_feature_div"],[data-feature-name]';
+  function sections() {
+    const from = one(document, 'form#addToCart') || one(document, '#availability_feature_div') || one(document, '#imageBlock_feature_div');
+    const out = [];
+    if (!from) return out;
+    for (const e of document.querySelectorAll(FEATURE)) {
+      const id = (e.id || attr(e, 'data-feature-name')).replace(/_feature_div.*$/, ''), at = from.compareDocumentPosition(e);
+      if (OTHER.test(id) || !(at & 4) || (at & 16) || one(e, FEATURE)) continue;
+      if (!done() && !e.nextElementSibling && !(e.parentElement && e.parentElement.nextElementSibling)) break; // still arriving
+      let b = blocks(e, 70);
+      if (/(InfoFeature|TransactionFeature)$/.test(id)) { // ships from, sold by, returns, gift options, payment: one small part together
+        if (b.length < 2) continue;
+        if (!out.length || out[0].id !== 'seller') out.unshift({ id: 'seller', title: 'Seller, returns and payment', blocks: [] });
+        out[0].blocks.push({ k: 'row', a: b[0].a, b: b[1].a });
+        continue;
+      }
+      if (/techSpecs/.test(id)) { // name and value stand under each other there
+        const names = b.filter(x => x.k === 'p');
+        if (names.length % 2 === 0) b = b.filter(x => x.k !== 'p').concat(names.filter((x, n) => n % 2 === 0).map((x, n) => ({ k: 'row', a: x.a, b: names[n * 2 + 1].a })));
+      }
+      const title = b.length && b[0].k === 'h' ? b.shift().a : (NAMES.find(n => n[0].test(id)) || ['', ''])[1];
+      if (b.length) out.push({ id, title: title || 'More about this product', blocks: b });
+    }
+    return out;
+  }
+
+  // Rows of other products: bought together, similar, also bought.
+  function related() {
+    const here = (/\/(?:dp|d|product)\/([A-Z0-9]{10})/.exec(location.pathname) || ['', ''])[1], out = [];
+    const ROWS = '[id^="sims-"],[id*="RelatedProducts"],[id^="sp_detail"],[id^="sponsoredProducts"],[id^="mobile-ads"]';
+    for (const e of document.querySelectorAll(ROWS)) {
+      if (e.parentElement && e.parentElement.closest(ROWS)) continue;
+      const had = new Set([here]), items = [];
+      for (const a of e.querySelectorAll('a[href*="/dp/"],a[href*="%2Fdp%2F"]')) {
+        const asin = (/(?:\/|%2F)dp(?:\/|%2F)([A-Z0-9]{10})/.exec(attr(a, 'href')) || ['', ''])[1];
+        const card = a.closest('.p13n-sc-uncoverable-faceout,li,[data-asin]') || a.parentElement, img = one(card, 'img[alt]');
+        if (!asin || had.has(asin) || !img || !attr(img, 'alt')) continue;
+        const src = attr(img, 'src').startsWith('http') ? attr(img, 'src') : attr(img, 'data-src');
+        if (!/\/images\/I\//.test(src)) continue;
+        had.add(asin);
+        items.push({
+          asin, title: attr(img, 'alt'), price: price(one(card, '.a-price')) || text(one(card, '[class*="p13n-sc-price"]')),
+          rating: stars(text(one(card, '.a-icon-alt'))), photo: cut(src, '400,400'),
+        });
+        if (items.length >= 20) break;
+      }
+      if (items.length) out.push({ title: text(one(e, 'h2,h3,[role="heading"]')).replace(/ ?Sponsored.*$/, '') || 'More products', ad: /Sponsored/.test(text(e)), items });
+    }
+    return out;
+  }
+
+  // Videos of the product, and the shelves it stands on ("You are here").
+  function films() {
+    const had = new Set();
+    return [...document.querySelectorAll('[data-video-url][data-title]')].map(e => ({
+      title: attr(e, 'data-title'), url: attr(e, 'data-video-url'), photo: attr(e, 'data-video-image-url'), long: attr(e, 'data-formatted-duration'),
+    })).filter(f => /^https:.*\.(m3u8|mp4)$/.test(f.url) && !had.has(f.url) && had.add(f.url)).slice(0, 20);
+  }
+  function path() {
+    return [...document.querySelectorAll('[cel_widget_id^="seo-breadcrumb"] a[href*="node="],#wayfinding-breadcrumbs_feature_div a[href*="node="]')].map(a => ({ name: text(a), url: a.href })).filter(a => a.name).slice(0, 8);
+  }
+
+  // What buyers say: rating, Amazon's summary, topics, share of each star, and the single reviews once Amazon has sent them.
+  function opinions() {
+    const root = one(document, '#aw-udpv3-customer-reviews_feature_div') || one(document, '[data-feature-name*="customer-reviews"]') || one(document, '#customerReviews');
+    if (!root) return null;
+    const all = text(root), topics = new Map(), bars = new Map();
+    for (const e of root.querySelectorAll('[aria-label*=" aspect, "]')) {
+      const m = /^(\w+) aspect, (.+), ([\d,]+) mentions?/.exec(attr(e, 'aria-label'));
+      if (m) topics.set(m[2], { name: m[2], count: m[3], mood: m[1] });
+    }
+    for (const e of root.querySelectorAll('[aria-label*="percent of reviews"]')) {
+      const m = /(\d+) percent of reviews have (\d) star/.exec(attr(e, 'aria-label'));
+      if (m) bars.set(m[2], +m[1]);
+    }
+    const said = one(root, '[data-cel-widget^="cr-product-insights"]'), cards = one(document, '[cel_widget_id^="cr-top-reviews"]');
+    return {
+      // Amazon shows single reviews only to people who are signed in: "Sign in to see customer reviews."
+      signIn: !!one(cards, 'a[href*="/ap/signin"]'),
+      hooks: cards ? [...new Set([...cards.querySelectorAll('[data-hook]')].map(e => attr(e, 'data-hook')))].slice(0, 40) : [], // names of parts, for the log
+
+      rating: (/([\d.]+) out of 5/.exec(all) || ['', ''])[1], total: (/out of 5\s*([\d,]+) global rating/.exec(all) || ['', ''])[1], // the 5 stands right before the number
+      say: said ? [...said.querySelectorAll('span')].map(text).find(t => t.length > 60) || '' : '',
+      topics: [...topics.values()], bars: ['5', '4', '3', '2', '1'].filter(s => bars.has(s)).map(s => ({ stars: s, part: bars.get(s) })),
+      list: [...document.querySelectorAll('[data-hook="review"],[id^="customer_review-"]')].slice(0, 12).map(e => ({
+        name: text(one(e, '.a-profile-name')), stars: stars(text(one(e, '[data-hook*="review-star-rating"]')) || text(one(e, '.a-icon-alt'))),
+        title: text(one(e, '[data-hook="review-title"]')).replace(/^[\d.]+ out of 5 stars\s*/, ''), date: text(one(e, '[data-hook="review-date"]')),
+        body: text(one(e, '[data-hook="review-body"]')).replace(/ ?(Read more|Brief content visible.*|Full content visible.*)$/, ''),
+        verified: !!one(e, '[data-hook*="avp-badge"]'),
+        photos: [...e.querySelectorAll('[data-hook*="review-image"], [data-hook*="review-image"] img')].map(i => attr(i, 'data-src') || attr(i, 'src'))
+          .filter((u, n, all) => /\/images\/I\//.test(u) && all.indexOf(u) === n).map(u => u.replace(/\._[^/]*_\./, '._SL400_.')).slice(0, 8),
+      })).filter(r => r.title || r.body),
+    };
+  }
+
+  // The long lower half is read at most every 0.7 s while the page is still changing.
+  let lower = null, lowerAt = 0, lowerReady = '';
+  function under() {
+    const now = performance.now();
+    if (lower && lowerReady === document.readyState && now - lowerAt < 700) { setTimeout(soon, 750); return lower; }
+    lowerAt = now; lowerReady = document.readyState;
+    return lower = { parts: sections(), related: related(), opinions: opinions(), films: films(), trail: path() }; // not "path": that is the address of the page, which goes into the log
+  }
+
+  // Amazon loads reviews and similar products only when they come into view. So the unseen page goes down as far as the person has gone in
+  // ours, never further: the page counts what was seen, and nothing may be counted that nobody looked at.
+  let goal = 0, moving = false;
+  window.fastReveal = part => {
+    goal = Math.max(goal, Math.min(1, part));
+    if (moving || !/^(product|shelf)$/.test(kind())) return;
+    moving = true;
+    (function step() {
+      const y = Math.min(goal * (document.documentElement.scrollHeight - innerHeight), scrollY + innerHeight * 1.2);
+      if (y <= scrollY + 5) { moving = false; setTimeout(scan, 800); return; }
+      window.scrollTo(0, y);
+      setTimeout(step, 180);
+    })();
+  };
+
+  function product() {
+    const p = one(document, '#corePriceDisplay_mobile_feature_div') || one(document, '#apex_mobile_feature_div') || one(document, '#corePrice_feature_div');
+    const rev = one(document, '[href="#averageCustomerReviewsAnchor"]');
+    const form = one(document, 'form#addToCart');
+    const asin = (/\/(?:dp|d|product)\/([A-Z0-9]{10})/.exec(location.pathname) || ['', ''])[1];
+    return {
+      asin, title: text(one(document, '#title')) || text(one(document, '#productTitle')), brand: text(one(document, '#bylineInfo')), brandUrl: (one(document, 'a#bylineInfo[href]') || {}).href || '',
+      price: price(one(p, '.a-price:not(.a-text-price)')) || attr(one(form, 'input[name$="[displayString]"]'), 'value'),
+      typical: text(one(p, '.a-text-price[data-a-strike="true"] span[aria-hidden]')), savings: text(one(p, '.savingsPercentage')),
+      rating: stars(text(one(rev, '.a-icon-alt'))), reviews: attr(one(rev, '[aria-label$=" Reviews"]'), 'aria-label').replace(/ Reviews$/, ''),
+      availability: text(one(document, '#availability')), delivery: text(one(document, '#deliveryBlockMessage')), photos: photos(),
+      choices: choices(), badge: /Amazon's Choice/.test(text(one(document, '#acBadge_feature_div'))) ? "Amazon's Choice" : '', ...under(),
+      canAdd: !!one(document, '#add-to-cart-button'), top: !!form && (done() || !!form.nextElementSibling || !!(form.parentElement && form.parentElement.nextElementSibling)),
+    };
+  }
+
+  // ---- the page of a brand, and Amazon's lists of best sellers: a menu, rows of products, pictures that lead somewhere ----
+
+  const asinOf = u => (/\/dp\/([A-Z0-9]{10})/.exec(u) || ['', ''])[1];
+  // An address without the parts that only say where the tap came from.
+  function bare(u) {
+    const x = new URL(u, location.origin);
+    for (const k of [...x.searchParams.keys()]) if (/^(ref_?|pf_rd.*|pd_rd.*|content-id|visitId|ingress|lp_.*|_encoding|th|psc)$/.test(k)) x.searchParams.delete(k);
+    x.pathname = x.pathname.replace(/\/ref=[^/]*(\/[\d-]+)?$/, '');
+    return x.href;
+  }
+  // The object that starts at this bracket in a script text.
+  function cutJson(s, from) {
+    let deep = 0, inside = false;
+    for (let i = from; i < s.length; i++) {
+      const c = s[i];
+      if (inside) { if (c === '\\') i++; else if (c === '"') inside = false; continue; }
+      if (c === '"') inside = true;
+      else if (c === '{') deep++;
+      else if (c === '}' && !--deep) try { return JSON.parse(s.slice(from, i + 1)); } catch (e) { return null; }
+    }
+    return null;
+  }
+  // The whole menu of a store stands in the page as data, every page with its parent and children.
+  let tree = null;
+  function pages() {
+    if (tree) return tree;
+    for (const s of document.scripts) {
+      const t = s.textContent, at = t.includes('"widgetType":"Header"') ? t.indexOf('"nav":{') : -1, nav = at < 0 ? null : cutJson(t, at + 6);
+      if (!nav) continue;
+      const root = Object.values(nav).find(n => !n.parent || !nav[n.parent]);
+      const branch = n => ({ name: String(n.title || '').trim(), url: bare(n.href), on: false, options: (n.children || []).map(k => nav[k]).filter(k => k && k !== n).map(branch) });
+      if (root) return tree = branch(root);
+    }
+    const lists = [...document.querySelectorAll('a[href*="/zgbs/"][href*="_nav_"]')].map(a => ({ name: text(a), url: bare(a.href), on: false, options: [] })).filter((a, n, all) => a.name && all.findIndex(o => o.url === a.url) === n);
+    return lists.length ? { name: text(one(document, 'h1')), url: bare(location.href), on: false, options: lists } : null;
+  }
+
+  const MONEY = /^(?:[A-Z]{3}|US\$|\$|€|£)\s?[\d.,]+$/;
+  const LABEL = /^(Best Seller|Overall Pick|Amazon's Choice|Limited time deal|New Release|Purchased .{3,14})$/;
+  // One product with all that its card says.
+  function cell(e) {
+    const links = [...e.querySelectorAll('a[href*="/dp/"]')], a = links[0], img = [...e.querySelectorAll('img')].find(i => /\/images\/I\//.test(attr(i, 'src') || attr(i, 'data-src')));
+    if (!a || !img) return null;
+    const all = text(e), bits = [...e.querySelectorAll('span,div,p')].filter(x => x.children.length < 6).map(text).filter(t => t && t.length < 90), short = re => bits.filter(t => re.test(t)).sort((x, y) => x.length - y.length)[0] || '';
+    const money = [...e.querySelectorAll('[data-testid]')].find(x => MONEY.test(attr(x, 'data-testid')));
+    const said = [...e.querySelectorAll('[class*="line-clamp"]')].map(text).find(Boolean), long = links.map(l => attr(l, 'title')).find(Boolean) || attr(e, 'title');
+    return {
+      asin: asinOf(a.href), title: long || said || attr(img, 'alt').replace(/^Image of /, '') || text(one(e, '[data-testid$="title"]')),
+      price: money ? text(money) : price(one(e, '.a-price')) || text(one(e, '[class*="p13n-sc-price"]')), off: (/(?:^|\s)(-\d{1,2}%)/.exec(all) || ['', ''])[1],
+      rating: stars(all), reviews: (/([\d.,]+[KM]?) customer reviews/.exec(all) || ['', ''])[1] || attr(one(e, '[aria-label$=" ratings"]'), 'aria-label').replace(/ ratings$/, ''),
+      bought: short(/^[\d.,]+K?\+? bought in past month$/), delivery: short(/^(FREE delivery|Get it |Delivery |Arrives )/), badge: text(one(e, '.zg-bdg-text')) || short(LABEL),
+      color: short(/^Color:\s*\S/).replace(/^Color:\s*/, ''), dots: [...e.querySelectorAll('[data-testid="swatches-container"] > *')].map(d => (/background-color:\s*([^;]+)/.exec(attr(d, 'style')) || ['', ''])[1].trim()).filter(Boolean).slice(0, 12),
+      add: /^add to cart$/i.test(text(one(e, '[data-testid="add-to-cart"]'))), photo: cut(attr(img, 'src').startsWith('http') ? attr(img, 'src') : attr(img, 'data-src'), '400,400'),
+    };
+  }
+  const cells = list => { const had = new Set(); return [...list].map(cell).filter(c => c && c.asin && !had.has(c.asin) && had.add(c.asin)); };
+
+  // One tile of a store: a picture, a video, words or a product; `half` = two of them stand side by side.
+  function spot(t) {
+    const a = one(t, 'a[href]'), film = one(t, 'video'), img = [...t.querySelectorAll('img')].find(i => attr(i, 'src').startsWith('http')), box = t.getBoundingClientRect();
+    const src = img ? attr(img, 'src') : attr(film, 'poster'), form = /_CR\d+(?:%2C|,)\d+(?:%2C|,)([1-9]\d*)(?:%2C|,)([1-9]\d*)_/.exec(src), goods = !!one(t, '[data-testid="editorial-tile-product-tile"]');
+    const half = box.width > 0 ? box.width < innerWidth * .6 : /^mini/.test(attr(t, 'data-testid')), money = [...t.querySelectorAll('[data-testid]')].find(x => MONEY.test(attr(x, 'data-testid')));
+    const name = attr(a, 'title') || attr(a, 'aria-label');
+    return {
+      half, goods, photo: goods ? cut(src, '600,600') : src.replace(/_SX\d+_/, half ? '_SX750_' : '_SX1500_'), shape: form && !goods ? +form[1] / +form[2] : 0,
+      url: a && !/^javascript/.test(attr(a, 'href')) ? bare(a.href) : '', name: /^(Learn more|Shop this product)$/i.test(name) ? '' : name,
+      words: text(one(t, '[data-testid="editorial-text-tile"]')), price: money ? text(money) : '', film: film ? attr(film, 'src') || attr(one(film, 'source'), 'src') : '',
+    };
+  }
+
+  // Words shortly before a row, its heading.
+  function above(e) {
+    for (let n = 0; e && n < 6; n++, e = e.parentElement) {
+      const b = e.previousElementSibling, t = b && !one(b, 'a[href*="/dp/"]') ? text(b) : '';
+      if (t && t.length < 60) return t;
+    }
+    return '';
+  }
+
+  let shelfSeen = null, shelfAt = 0, shelfReady = '';
+  function store() {
+    const now = performance.now();
+    if (shelfSeen && shelfReady === document.readyState && now - shelfAt < 500) { setTimeout(soon, 550); return shelfSeen; }
+    shelfAt = now; shelfReady = document.readyState;
+    const parts = [], add = p => { if ((p.items || p.spots).length) parts.push({ title: '', url: '', items: [], spots: [], ...p }); }, menu = pages();
+    if (/^\/stores\//.test(location.pathname)) {
+      const row = (l, w) => add({ kind: 'row', title: above(l), items: cells(l.querySelectorAll(':scope > li')) });
+      for (const w of document.querySelectorAll('[data-testid="scroller-items-list"],[data-widgetid][data-widgettype]')) {
+        if (attr(w, 'data-testid') === 'scroller-items-list') { if (!w.closest('[data-widgetid][data-widgettype]')) row(w); continue; }
+        if (attr(w, 'data-widgettype') === 'Header') continue;
+        const tiles = w.querySelectorAll('[data-testid$="-editorial-tile"]'), rows = w.querySelectorAll('[data-testid="scroller-items-list"]'), grid = w.querySelectorAll('[data-testid="product-grid-item"]'), show = one(w, '[data-testid="product-showcase-title"]');
+        if (tiles.length) add({ kind: 'tiles', spots: [...tiles].map(spot).filter(s => s.photo || s.words || s.film) });
+        rows.forEach(row);
+        if (grid.length) add({ kind: 'grid', title: text(one(w, 'h2,h3')).slice(0, 60), items: cells(grid) });
+        if (show && !grid.length) add({ kind: 'one', items: cells([w]) });
+        if (!tiles.length && !rows.length && !grid.length && !show) add({ kind: 'grid', title: text(one(w, 'h2,h3')).slice(0, 60), items: cells(w.querySelectorAll('li')) });
+      }
+    } else {
+      for (const c of document.querySelectorAll('.a-carousel-container')) {
+        const h = one(c, 'h2'), more = one(h, 'a[href]');
+        add({ kind: 'row', title: text(h), url: more ? bare(more.href) : '', items: cells([...c.querySelectorAll('.p13n-sc-uncoverable-faceout')].map(f => f.closest('[data-asin]') || f)) });
+      }
+      add({ kind: 'grid', items: cells([...document.querySelectorAll('.p13n-sc-uncoverable-faceout')].filter(f => !f.closest('.a-carousel-container')).map(f => f.closest('[id^="gridItemRoot"]') || f.closest('[data-asin]') || f)) });
+    }
+    const wide = one(document, '[data-testid="hero-image"] img'), src = attr(wide, 'src').startsWith('http') ? attr(wide, 'src') : '', form = /_CR\d+(?:%2C|,)\d+(?:%2C|,)([1-9]\d*)(?:%2C|,)([1-9]\d*)_/.exec(src);
+    const brand = attr(one(document, '[data-testid="search-form-input"]'), 'placeholder').replace(/^Search all /, ''), you = [...document.querySelectorAll('a[href]')].find(a => /^For You$/i.test(text(a)));
+    return shelfSeen = {
+      parts, menu, brand, title: brand || document.title.replace(/^Amazon\.com:? ?/, '').split(':')[0].trim(), hero: src, heroShape: form ? +form[1] / +form[2] : 0, you: you ? you.href : '',
+      left: [...document.querySelectorAll('.stores-widget-btf')].filter(e => !e.children.length).length, // places that Amazon fills when they come into view
+      kinds: [...new Set([...document.querySelectorAll('[data-widgettype]')].map(e => attr(e, 'data-widgettype')))].slice(0, 20), // names of building blocks, for the log
+    };
+  }
+
+  function cart() {
+    const sub = one(document, '#sc-subtotal-amount-buybox');
+    return {
+      items: [...document.querySelectorAll('[data-asin][data-itemtype="active"]')].filter(e => attr(e, 'data-removed') !== 'true').map(e => ({
+        id: attr(e, 'data-itemid') || attr(e, 'data-asin'), asin: attr(e, 'data-asin'), title: attr(e, 'data-producttitle'),
+        price: price(one(e, '.a-price:not(.a-text-price)')) || attr(e, 'data-price'), quantity: attr(e, 'data-quantity'),
+        photo: cut(attr(one(e, 'img.sc-product-image'), 'src'), '405,405'),
+      })),
+      subtotal: text(one(sub, '.a-offscreen')) || text(sub), checkout: !!checkoutButton(),
+    };
+  }
+  const checkoutButton = () => one(document, '[name="proceedToRetailCheckout"]') || one(document, '#sc-buy-box-ptc-button input');
+
+  // For building our own checkout screens later: only the NAMES of page parts, no text, no values, digits removed.
+  function parts() {
+    const out = new Set();
+    for (const e of document.querySelectorAll('[id],[data-testid],form,input[name],iframe')) {
+      for (const v of [e.id, attr(e, 'data-testid'), e.tagName === 'INPUT' ? 'input:' + attr(e, 'type') : '', e.tagName === 'IFRAME' ? 'iframe' : '']) {
+        if (v && /^[A-Za-z][\w:-]{2,60}$/.test(v)) out.add(v.replace(/\d+/g, '#'));
+      }
+    }
+    return [...out].slice(0, 400);
+  }
+
+  function robot() {
+    if (document.documentElement.outerHTML.length > 60000) return false;
+    return /bm-verify|validateCaptcha|opfcaptcha|Enter the characters you see/.test(document.documentElement.outerHTML);
+  }
+
+  let last = '', timer = 0;
+  function scan() {
+    timer = 0;
+    if (!document.documentElement) return;
+    const t = kind(), greet = one(document, '#nav-logobar-greeting'), n = one(document, '#nav-cart-count');
+    const o = { t, path: place(), ready: document.readyState };
+    const nav = performance.getEntriesByType('navigation')[0];
+    if (nav && nav.responseStatus >= 400) o.status = nav.responseStatus; // Amazon answered with an error page
+    if (n && /^\s*\d+/.test(n.textContent)) o.count = parseInt(n.textContent, 10);
+    if (greet) { o.signedIn = !greet.classList.contains('nav-show-sign-in'); if (o.signedIn) o.hello = text(greet).replace(/^Hello,? |[\s›]+$/g, "").slice(0, 30); if (!o.signedIn) o.signInUrl = greet.href; }
+    if (done() && robot()) o.robot = true;
+    else if (t === 'search') Object.assign(o, search());
+    else if (t === 'product') Object.assign(o, product());
+    else if (t === 'cart') Object.assign(o, cart());
+    else if (t === 'home') Object.assign(o, home());
+    else if (t === 'shelf') Object.assign(o, store());
+    else if ((t === "checkout" || /order|account|buyagain|wishlist/.test(location.pathname)) && document.readyState === "complete") o.parts = parts();
+    if (document.readyState === 'complete') {
+      // Is Amazon's assistant (Alexa for Shopping, formerly Rufus) part of this page? Names of page parts only, for the log.
+      const helper = [...document.querySelectorAll('[id*="rufus" i],[class*="rufus" i],[id*="alexa" i],[class*="cueContainer"],[id^="nav-bottombar"]')].map(e => e.id || e.classList[0]).filter(n => n && !/^buyOnAlexa/.test(n));
+      if (helper.length) o.helper = [...new Set(helper)].slice(0, 12);
+      const p = performance.getEntriesByType('navigation')[0];
+      if (p && p.loadEventEnd) o.ms = [p.responseStart, p.responseEnd, p.domContentLoadedEventEnd, p.loadEventEnd].map(Math.round);
+    }
+    const s = JSON.stringify(o);
+    if (s !== last) { last = s; send(o); }
+  }
+  const soon = () => { if (!timer) timer = setTimeout(scan, document.readyState === 'complete' ? 400 : 100); };
+  new MutationObserver(soon).observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-quantity', 'data-removed', 'class'] });
+  document.addEventListener('DOMContentLoaded', soon);
+  window.addEventListener('load', () => { soon(); setTimeout(scan, 1500); });
+  send({ t: 'start', path: place() });
+
+  // The website's own menu: all departments with their pages, asked for the way the page itself does it.
+  window.fastMenu = () => {
+    (async () => {
+      const ask = async u => JSON.parse(await (await fetch(u, { credentials: 'include' })).text()).data || '';
+      const same = '&pageType=Gateway&hmDataAjaxHint=1&navDeviceType=mobile';
+      const first = await ask('/nav/ajax/hMenuFirstLayer?ajaxTemplate=hMenuFirstLayer' + same);
+      const trees = (/"slt":\s*"([^"]+)"/.exec(first) || ['', ''])[1];
+      const second = await ask('/nav/ajax/hamburgerMainContent?ajaxTemplate=hamburgerMainContent&isPrime=0&isBackup=false&languageCode=en_US&secondLayerTreeName=' + encodeURIComponent(trees) + same);
+      const page = new DOMParser().parseFromString(second, 'text/html'), groups = [];
+      for (const m of page.querySelectorAll('.hmenu[data-menu-id]')) {
+        const options = [];
+        for (const a of m.querySelectorAll('a.hmenu-item[href]')) {
+          const url = new URL(attr(a, 'href'), location.origin), name = text(a);
+          for (const k of [...url.searchParams.keys()]) if (/^(ref_?|pf_rd|pd_rd)/.test(k)) url.searchParams.delete(k);
+          if (name && url.protocol === 'https:' && (url.pathname !== '/' || url.host !== location.host)) options.push({ name, url: url.href, on: false, options: [] });
+        }
+        const name = text(one(m, '.hmenu-title'));
+        if (name && options.length) groups.push({ name, url: '', on: false, options });
+      }
+      send({ t: 'menu', groups });
+    })().catch(e => send({ t: 'menu', groups: [], fail: String(e).slice(0, 120) }));
+    return 'ok';
+  };
+
+  // Amazon's own photo search (page /stylesnap). The picture goes the same way as from the page's own upload button. The answer: places in the
+  // picture and product numbers, best match first.
+  window.fastPhoto = picture => {
+    (async () => {
+      let key = '';
+      for (let n = 0; n < 40 && !(key = attr(one(document, 'input[name="stylesnap"]'), 'value')); n++) await new Promise(r => setTimeout(r, 150));
+      if (!key) throw 'no key on the page';
+      const bytes = Uint8Array.from(atob(picture), c => c.charCodeAt(0)), form = new FormData();
+      form.append('explore-looks.jpg', new File([bytes], 'explore-looks.jpg', { type: 'image/jpeg' }));
+      const a = await fetch('/stylesnap/upload?stylesnapToken=' + encodeURIComponent(key), { method: 'POST', body: form, credentials: 'include' });
+      if (!a.ok) throw 'error ' + a.status;
+      const things = [];
+      for (const r of (await a.json()).searchResults || []) {
+        const b = (r.properties || {}).boundingBox || {}, w = +b.imw || +b.imageWidth, h = +b.imh || +b.imageHeight, score = x => +((x.properties || {}).score || 0);
+        const asins = [...(r.bbxAsinList || []).map(x => x.asin || x), ...(r.subContent || []).filter(x => x.contentType === 'ASIN').sort((x, y) => score(y) - score(x)).map(x => x.content)];
+        const own = asins.filter((x, n) => /^[A-Z0-9]{10}$/.test(x) && asins.indexOf(x) === n).slice(0, 48);
+        if (own.length) things.push({ box: w && h ? [b.tlx / w, b.tly / h, b.brx / w, b.bry / h] : [0, 0, 1, 1], asins: own });
+      }
+      send({ t: 'photo', things });
+    })().catch(e => send({ t: 'photo', things: [], fail: String(e).slice(0, 120) }));
+    return 'ok';
+  };
+
+  window.fastScan = scan;
+  // The person pressed one of our buttons: press the same one in the page. Returns what was pressed, or '' if it is not there.
+  window.fastDo = function (what, id) {
+    const row = id ? [...document.querySelectorAll('[data-asin][data-itemtype="active"]')].find(e => (attr(e, 'data-itemid') || attr(e, 'data-asin')) === id) : null;
+    const b = what === 'add' ? one(document, '#add-to-cart-button')
+      : what === 'more' ? one(row, 'button[data-a-selector="increment"]')
+      : what === 'less' ? one(row, 'button[data-a-selector="decrement"]')
+      : what === 'delete' ? one(row, 'input[data-action="delete-active"]')
+      : what === 'checkout' ? checkoutButton() : null;
+    if (!b) return '';
+    b.click();
+    return what;
+  };
+})();
