@@ -31,12 +31,14 @@
   // The same photo in another size, without the empty space that Amazon adds round it in lists: so it has the shape of the big one on the product page.
   const cut = (u, size) => u.replace(/(\/images\/I\/[^/]+?)\.(?:_[^/]*_\.)?(\w+)$/, `$1._AC_UF${size}_FMwebp_QL65_.$2`);
 
+  const DEALS = /^\/(?:gp\/goldbox|goldbox|deals|events|coupons)(?:\/|$)/; // Amazon leads all of these to the sale of the season
+
   function kind() {
     const p = location.pathname;
     if (/^\/ap\//.test(p)) return 'signin';
     if (/checkout|\/gp\/buy\//.test(p)) return 'checkout';
     if (/^\/s(\/|$)/.test(p) || (/\/b(\/|$)/.test(p) && document.querySelector('[data-component-type="s-search-result"]'))) return 'search'; // "Brand: X" leads to /X/b/..., a list like any other
-    if (/^\/stores\/.*page\/|^\/gp\/(bestsellers|new-releases|movers-and-shakers|most-wished-for|most-gifted)(\/|$)|\/zgbs(\/|$)/.test(p)) return 'shelf';
+    if (/^\/stores\/.*page\/|^\/gp\/(bestsellers|new-releases|movers-and-shakers|most-wished-for|most-gifted)(\/|$)|\/zgbs(\/|$)/.test(p) || DEALS.test(p)) return 'shelf';
     if (/\/dp\/|\/gp\/aw\/d\/|\/gp\/product\//.test(p)) return 'product';
     if (/^\/gp\/aw\/c|^\/gp\/cart|^\/cart(\/|$)/.test(p)) return 'cart';
     if (p === '/' || /^\/(ref=|gp\/aw\/h)/.test(p)) return 'home';
@@ -337,10 +339,11 @@
   // ours, never further: the page counts what was seen, and nothing may be counted that nobody looked at.
   let goal = 0, moving = false;
   window.fastReveal = part => {
-    goal = Math.max(goal, Math.min(1, part));
+    goal = DEALS.test(location.pathname) ? Math.min(1, part) : Math.max(goal, Math.min(1, part)); // deals: the page grows while it is moved down, so 1 would run ahead
     if (moving || !/^(product|shelf)$/.test(kind())) return;
     moving = true;
     (function step() {
+      if (DEALS.test(location.pathname)) { dealsNow(); setTimeout(scan, 13000); }
       const y = Math.min(goal * (document.documentElement.scrollHeight - innerHeight), scrollY + innerHeight * 1.2);
       if (y <= scrollY + 5) { moving = false; setTimeout(scan, 800); return; }
       window.scrollTo(0, y);
@@ -375,8 +378,48 @@
   const others = () => [...document.querySelectorAll('.a-button-text,#buybox-see-all-buying-choices a')].find(b => OFFERS.test(text(b)));
   const offers = () => { const b = others(), m = b && OFFERS.exec(text(b)); return !m ? '' : m[1] ? m[1] + ' ' + m[2] : 'See all buying options'; };
 
+  // "Quantity: 1" over the button. The list stands outside the form; the page's own script copies the number into the form when it changes.
+  const amounts = () => one(document, '#mobileQuantityDropDown') || one(document, '#mobileQuantitySelection select');
+  const most = () => { const s = amounts(); return s ? Math.max(1, ...[...s.options].map(o => +o.value || 0)) : 1; };
+  function take(n) {
+    const s = amounts(), form = one(document, 'form#addToCart');
+    if (!s || !form || !(n > 0)) return;
+    if (s.value !== String(n)) { s.value = String(n); s.dispatchEvent(new Event('change', { bubbles: true })); }
+    for (const i of form.querySelectorAll('input[name="quantity"],input[name="items[0.base][quantity]"]')) i.value = String(n);
+  }
+
+  // Under Add to Cart: "Compare New (2) from $21.58", for things that others sell too.
+  const compare = () => one(document, '[data-action="show-all-offers-display"] a[href]');
+  function rivals() {
+    const a = compare(), p = price(one(a, '.a-price')), m = /^(?:Compare\s+)?(.{2,40}?)\s*\((\d+)\)\s*from/.exec(text(a));
+    return p && m ? `${m[1]} (${m[2]}) from ${p}` : p ? 'From ' + p : '';
+  }
+  // Amazon's list of all sellers, once it is open in the page. The first one may be the offer of the product page itself.
+  // On the phone page the others are numbered, aod-offer-1, aod-offer-2 ...; on the computer page all are called aod-offer.
+  const offerNodes = () => [...document.querySelectorAll('#aod-pinned-offer,[id^="aod-offer"]')].filter(e => /^aod-(pinned-offer|offer(-\d+)?)$/.test(e.id) && one(e, '.a-price'));
+  const shows = e => !!e && !/\b(aok-hidden|aod-hide|aod-visibility-hidden|a-hidden)\b/.test(attr(e, 'class'));
+  const furtherSellers = () => [one(document, '#aod-retail-show-more-offers')].find(shows);
+  function sellers() {
+    if (!one(document, '#aod-offer-list,#aod-pinned-offer')) return null;
+    const right = (e, id) => text(one(one(e, id), '.a-col-right')) || text(one(e, id)).replace(/^(Ships from|Sold by)\s*/, '');
+    return {
+      total: +attr(one(document, '#aod-total-offer-count'), 'value') || 0, say: attr(one(document, '#aod-total-offer-count-string'), 'value'), more: !!furtherSellers(),
+      offers: offerNodes().map((e, n) => {
+        const seller = one(e, '#aod-offer-seller-rating'), can = one(e, 'input[name="submit.addToCart"]');
+        return {
+          n, state: text(one(e, '#aod-offer-heading')), note: text(one(e, '#aod-condition-container .expandable-full-text')) || text(one(e, '#aod-condition-container .a-col-right')).replace(/ ?(More|Less)$/, '').split('... ').pop(), // cut and whole text stand there one after the other
+          price: price(one(e, '[id^="aod-price-"] .a-price:not(.a-text-price)') || one(e, '.a-price:not(.a-text-price)')),
+          delivery: text(one(e, '[id$="slot-PRIMARY_DELIVERY_MESSAGE_LARGE"]')).replace(/\.? ?(?:(?:See|View) )?details\.?$/i, '') || text(one(e, '.aod-delivery-promise')),
+          from: right(e, '#aod-offer-shipsFrom'), by: text(one(e, '#aod-offer-soldBy .a-col-right a')) || right(e, '#aod-offer-soldBy').replace(/ Seller rating is .*$/, ''), rating: stars(text(one(seller, '.a-icon-alt'))),
+          say: text(one(seller, '[id^="seller-rating-count"]')).replace(/^\((.*)\)$/, '$1'), can: !!can,
+          added: shows(one(e, '[id^="aod-offer-added-to-cart"]')), failed: shows(one(e, '[id^="aod-offer-not-added-to-cart"]')),
+        };
+      }).filter(o => o.price),
+    };
+  }
+
   function buying() {
-    if (one(document, '#add-to-cart-button')) return { canAdd: true, early: !!done() && !!early() && !!early().closest('form#addToCart') && /pre-?order/i.test(attr(one(document, '#add-to-cart-button'), 'value')) };
+    if (one(document, '#add-to-cart-button')) return { canAdd: true, most: most(), early: !!done() && !!early() && !!early().closest('form#addToCart') && /pre-?order/i.test(attr(one(document, '#add-to-cart-button'), 'value')) };
     const when = text(one(document, '#availability'));
     return {
       canAdd: false, offers: done() ? offers() : '', early: done() && (/pre-?order|will be released/i.test(when) || !!early()), gone: /unavailable|out of stock/i.test(when),
@@ -396,7 +439,7 @@
       rating: stars(text(one(rev, '.a-icon-alt'))), reviews: attr(one(rev, '[aria-label$=" Reviews"]'), 'aria-label').replace(/ Reviews$/, ''),
       availability: text(one(document, '#availability')), delivery: text(one(document, '#deliveryBlockMessage')), photos: photos(),
       choices: choices(), badge: /Amazon's Choice/.test(text(one(document, '#acBadge_feature_div'))) ? "Amazon's Choice" : '', ...under(),
-      ...buying(), top: !!form && (done() || !!form.nextElementSibling || !!(form.parentElement && form.parentElement.nextElementSibling)),
+      ...buying(), others: rivals(), sellers: sellers(), top: !!form && (done() || !!form.nextElementSibling || !!(form.parentElement && form.parentElement.nextElementSibling)),
     };
   }
 
@@ -492,11 +535,75 @@
     return '';
   }
 
+  // ---- Today's Deals: categories, featured rows, groups to choose from, and a grid that grows while the person goes down ----
+
+  const dealt = new Map(); // every deal seen on this page, by product number, in Amazon's order
+  let dealsRead = false, dealsGrew = 0, coin = null;
+  const money = v => {
+    if (!coin) coin = new Intl.NumberFormat('en-US', { style: 'currency', currency: (/"currencyIsoCode":"([A-Z]{3})"/.exec(document.documentElement.innerHTML) || ['', 'USD'])[1] });
+    return v ? coin.format(+v) : '';
+  };
+  function deal(p) {
+    const badge = p.dealBadge || {}, bits = x => ((x || {}).content || {}).fragments || [], words = x => bits(x).map(f => f.text || '').join('').trim(), clock = bits(badge.messaging).find(f => f.countdownTimer);
+    const pay = p.price || {}, pic = p.image || {}, src = (pic.hiRes || pic.lowRes || {}), said = p.customerReviews || {}, colours = (((p.twisterVariations || {}).swatches || {}).variations || []).filter(v => v.color && v.product && v.product.asin);
+    return {
+      asin: p.asin, title: p.title || pic.altText || '', price: money((pay.priceToPay || {}).price), typical: money((pay.basisPrice || {}).price), off: words(badge.label), deal: words(badge.messaging), ends: clock ? Date.parse(clock.countdownTimer.targetTime) || 0 : 0,
+      rating: (said.rating || {}).shortDisplayString || '', reviews: (said.count || {}).displayString || '', photo: src.baseUrl ? cut(src.baseUrl + '.' + (src.extension || 'jpg'), '400,400') : '',
+      dots: colours.map(v => ({ c: v.color, name: v.displayString || '', asin: v.product.asin })).slice(0, 24), color: (colours.find(v => v.product.asin === p.asin) || {}).displayString || '',
+    };
+  }
+  // The page itself (React) keeps the whole object of a deal at its card: also the price, which the card does not show.
+  function kept(e, asin) {
+    const key = Object.keys(e).find(k => /^__react(Fiber|InternalInstance)\$/.test(k));
+    for (let f = key && e[key], n = 0; f && n < 24; f = f.return, n++) for (const v of Object.values(f.memoizedProps || {})) if (v && v.asin === asin && (v.price || v.dealBadge)) return v;
+    return null;
+  }
+  function dealsNow() {
+    const before = dealt.size;
+    if (!dealsRead) for (const s of document.scripts) {
+      const t = s.textContent, at = t.indexOf('"productSearchResponse":{'), r = at < 0 ? null : cutJson(t, at + 24);
+      if (at < 0) continue;
+      if (r) { dealsRead = true; for (const p of r.products || []) if (p.asin) dealt.set(p.asin, deal(p)); }
+      break;
+    }
+    for (const c of document.querySelectorAll('[data-testid="product-card"]')) {
+      const a = one(c, 'a[href*="/dp/"]'), asin = a ? asinOf(a.href) : '', img = one(c, 'img');
+      if (!asin || dealt.has(asin)) continue;
+      const all = kept(c, asin), badge = [...c.querySelectorAll('[data-component="dui-badge"] > div')].map(text);
+      dealt.set(asin, all ? deal(all) : {
+        asin, title: text(one(c, '[id^="title-"] .a-truncate-full')) || attr(img, 'alt'), price: price(one(c, '.a-price')), typical: '', off: badge[0] || '', deal: badge[1] || '', ends: 0,
+        rating: text(one(c, '[data-testid="review-value"]')), reviews: attr(one(c, '[aria-label$=" ratings"]'), 'aria-label').replace(/ ratings$/, ''), photo: cut(attr(img, 'src').split('?')[0], '400,400'), dots: [], color: '',
+      });
+    }
+    if (dealt.size > before) dealsGrew = performance.now();
+  }
+  function deals() {
+    dealsNow();
+    const parts = [], here = bare(location.href);
+    const doors = [...document.querySelectorAll('.dcl-iwt a[href]')].map(a => ({ half: false, goods: false, photo: attr(one(a, 'img'), 'src').replace(/_UC\d+,\d+_/, '_UC264,210_'), shape: 0, url: bare(a.href).split('#')[0], name: text(one(a, '.dcl-card-footer')), words: '', price: '', film: '' })).filter(d => d.name && d.photo && d.url !== here);
+    if (doors.length) parts.push({ kind: 'doors', title: text(one(document, '.dcl-header-title')), url: '', items: [], spots: doors });
+    for (const box of document.querySelectorAll('.dcl-container')) {
+      const had = new Set(), items = [...box.querySelectorAll('.dcl-product')].map(e => {
+        const a = one(e, 'a[href*="/dp/"]'), badge = [...e.querySelectorAll('[data-component="dui-badge"] > div')].map(text);
+        return { asin: a ? asinOf(a.href) : '', title: text(one(e, '.dcl-product-label')), price: price(one(e, '.dcl-product-price-new')), typical: text(one(e, '.dcl-product-price-old .a-offscreen')), off: badge[0] || '', deal: badge[1] || '', ends: 0, rating: '', reviews: '', photo: cut(attr(one(e, 'img'), 'src'), '400,400'), dots: [], color: '' };
+      }).filter(i => i.asin && !had.has(i.asin) && had.add(i.asin));
+      if (items.length) parts.push({ kind: 'row', title: text(one(box, '.d-header-title')), url: '', items, spots: [] });
+    }
+    parts.sort((a, b) => (b.kind === 'doors') - (a.kind === 'doors') || /featured/i.test(b.title) - /featured/i.test(a.title)); // as the page shows them, not as they stand in its text
+    if (dealt.size) parts.push({ kind: 'grid', title: '', url: '', items: [...dealt.values()], spots: [] });
+    const end = scrollY + innerHeight >= document.documentElement.scrollHeight - 5 && performance.now() - dealsGrew > 12000;
+    return {
+      parts, menu: null, brand: '', title: document.title || "Today's Deals", hero: '', heroShape: 0, you: '', kinds: ['deals'], left: one(document, '[data-testid="load-more-footer"]') && !end ? 1 : 0,
+      tabs: [...document.querySelectorAll('button[data-testid^="bubble-"]')].map(b => ({ name: text([...b.querySelectorAll('span')].pop()) || text(b), url: location.origin + location.pathname + '?bubble-id=' + attr(b, 'data-testid').slice(7), on: attr(b, 'aria-pressed') === 'true', options: [] })),
+    };
+  }
+
   let shelfSeen = null, shelfAt = 0, shelfReady = '';
   function store() {
     const now = performance.now();
     if (shelfSeen && shelfReady === document.readyState && now - shelfAt < 500) { setTimeout(soon, 550); return shelfSeen; }
     shelfAt = now; shelfReady = document.readyState;
+    if (DEALS.test(location.pathname)) return shelfSeen = deals();
     colours();
     const parts = [], add = p => { if ((p.items || p.spots).length) parts.push({ title: '', url: '', items: [], spots: [], ...p }); }, menu = pages();
     if (/^\/stores\//.test(location.pathname)) {
@@ -644,8 +751,13 @@
       if (b) b.scrollIntoView({ block: 'center', behavior: 'smooth' });
       return b ? what : '';
     }
+    if (what === 'add') take(+id);
+    if (what === 'sellers' && one(document, '#aod-offer-list')) return what; // already open
     const row = id ? [...document.querySelectorAll('[data-asin][data-itemtype="active"]')].find(e => (attr(e, 'data-itemid') || attr(e, 'data-asin')) === id) : null;
     const b = what === 'add' ? one(document, '#add-to-cart-button')
+      : what === 'sellers' ? compare() || others()
+      : what === 'moreSellers' ? furtherSellers()
+      : what === 'offer' ? one(offerNodes()[+id], 'input[name="submit.addToCart"]')
       : what === 'more' ? one(row, 'button[data-a-selector="increment"]')
       : what === 'less' ? one(row, 'button[data-a-selector="decrement"]')
       : what === 'delete' ? one(row, 'input[data-action="delete-active"]')

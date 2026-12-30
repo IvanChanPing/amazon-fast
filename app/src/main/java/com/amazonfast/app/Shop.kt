@@ -31,13 +31,14 @@ data class Item(
     val delivery: String, val badge: String, val photo: String, val sponsored: Boolean, val typical: String = "",
     val off: String = "", val color: String = "", val dots: List<Dot> = emptyList(), val add: Boolean = false, // "-33%", chosen colour, colour dots, has its own Add to cart (stores only)
     val brand: String = "", // only where Amazon writes it apart from the title
+    val deal: String = "", val ends: Long = 0, // "Limited time deal"; when the deal is over, if Amazon says so. `off` is "22% off" then
 )
 /** One tile of a store. `shape` = width : height, 0 = not known. `goods` = a product with its price under it, `half` = two stand side by side. */
 data class Spot(val half: Boolean, val goods: Boolean, val photo: String, val shape: Float, val url: String, val name: String, val words: String, val price: String, val film: String)
-/** One block of a store page: tiles, row (to swipe), grid (two side by side) or one (a single wide card). */
+/** One block of a store page: tiles, row (to swipe), grid (two side by side), one (a single wide card) or doors (small pictures with a name under them, on the deals page). */
 data class Block2(val kind: String, val title: String, val url: String, val spots: List<Spot>, val items: List<Item>)
 /** A brand's store page or a best seller list. `menu` = all its pages as a tree, `you` = address of the tab "For You", `left` = places Amazon fills only when they come into view. */
-data class Shelves(val title: String, val brand: String, val hero: String, val heroShape: Float, val menu: Filter?, val you: String, val parts: List<Block2>, val left: Int, val done: Boolean)
+data class Shelves(val title: String, val brand: String, val hero: String, val heroShape: Float, val menu: Filter?, val you: String, val parts: List<Block2>, val left: Int, val done: Boolean, val tabs: List<Filter> = emptyList()) // tabs = the groups of the deals page
 /** One picture on the home page that leads somewhere, and the card it stands in; `big` = the tall pictures at the top. */
 data class Way(val name: String, val url: String, val photo: String, val price: String)
 data class Card(val big: Boolean, val title: String, val sub: String, val light: Boolean, val url: String, val ad: Boolean, val items: List<Way>)
@@ -68,7 +69,24 @@ data class Product(
     val badge: String, val films: List<Film>, val path: List<Filter>, val brandUrl: String,
     val early: Boolean, val gone: Boolean, // not out yet, to be ordered in advance; not to be had now
     val offers: String, // only other sellers have it: "1 option from $18.90"
+    val most: Int, // so many of it can go into the cart at once
+    val others: String, // others sell it too: "New (2) from $21.58"
 )
+/** One seller in the list of all sellers. `n` = its place in Amazon's list, `state` = New or Used, `say` = "95% positive ...", `can` = has an Add to Cart button. */
+data class Offer(
+    val n: Int, val state: String, val note: String, val price: String, val delivery: String, val from: String, val by: String, val rating: String, val say: String,
+    val can: Boolean, val added: Boolean, val failed: Boolean,
+)
+/** The sheet with all sellers of one product (Sellers.kt). `list` is null until Amazon has sent it. */
+class Market(val asin: String, val title: String) {
+    var open by mutableStateOf(true)
+    var list by mutableStateOf<List<Offer>?>(null)
+    var say by mutableStateOf("") // what Amazon writes when there is nobody
+    var more by mutableStateOf(false)
+    var note by mutableStateOf("")
+    var added by mutableStateOf<Set<String>>(emptySet())
+    fun tag(o: Offer) = "$asin ${o.by} ${o.state} ${o.price}" // not its place: Amazon may send the list in another order next time
+}
 
 /** One line of a product part: h heading, p text, li point, row name (a) + value (b), img picture address. */
 data class Block(val k: String, val a: String, val b: String)
@@ -146,7 +164,7 @@ private fun choices(url: String): Set<String> {
 private fun leaves(all: List<Filter>): List<Filter> = all.flatMap { if (it.options.isEmpty()) listOf(it) else leaves(it.options) }
 private fun Filter.parts() = url.split("\n")
 private val PAGE_ID = Regex("page/([0-9A-Fa-f-]{36})")
-private val SHELF = Regex("^/stores/.*page/|^/gp/(bestsellers|new-releases|movers-and-shakers|most-wished-for|most-gifted)(/|$)|/zgbs(/|$)")
+private val SHELF = Regex("^/stores/.*page/|^/gp/(bestsellers|new-releases|movers-and-shakers|most-wished-for|most-gifted)(/|$)|/zgbs(/|$)|^/(gp/goldbox|goldbox|deals|events|coupons)(/|$)")
 /** Two addresses of the same store page: Amazon writes it with and without the brand's name. */
 internal fun samePage(a: String, b: String) = PAGE_ID.find(a)?.groupValues?.get(1).let { if (it != null) it == PAGE_ID.find(b)?.groupValues?.get(1) else a.trimEnd('/') == b.trimEnd('/') }
 private const val CART = "$HOME/gp/aw/c"
@@ -186,6 +204,9 @@ class Shop(private val kept: SharedPreferences, make: (String, (Engine, JSONObje
         private set
     var added by mutableStateOf("") // product that was just added
         private set
+    var addedNote by mutableStateOf("") // "3 added to cart", counted by Amazon's own cart number
+        private set
+    val amounts = mutableStateMapOf<String, Int>() // chosen quantity by product, only where it is more than one
     var signedIn by mutableStateOf<Boolean?>(null)
         private set
     var hello by mutableStateOf("") // first name, as Amazon greets; shown on the You page, never in the log
@@ -239,6 +260,7 @@ class Shop(private val kept: SharedPreferences, make: (String, (Engine, JSONObje
         private set
     var zoom by mutableStateOf<Zoom?>(null)
     var quick by mutableStateOf<Quick?>(null)
+    var market by mutableStateOf<Market?>(null)
     var barAway by mutableStateOf(false) // the product page puts Add to Cart where the bottom bar stands
     var tint by mutableStateOf<Color?>(null) // colour of the big picture on the home page; the top bar takes it on
     var homeDown by mutableStateOf(false) // the home page is being moved towards its end: shop buttons away, white veil behind the search field
@@ -566,12 +588,12 @@ class Shop(private val kept: SharedPreferences, make: (String, (Engine, JSONObje
                     p.optJSONArray("items").objects().map {
                         Item(
                             it.getString("asin"), it.optString("title"), it.optString("price"), it.optString("rating"), it.optString("reviews"), it.optString("bought"), it.optString("delivery"), it.optString("badge"), it.optString("photo"), false,
-                            off = it.optString("off"), color = it.optString("color"), dots = it.dots(), add = it.optBoolean("add"),
+                            typical = it.optString("typical"), off = it.optString("off"), color = it.optString("color"), dots = it.dots(), add = it.optBoolean("add"), deal = it.optString("deal"), ends = it.optLong("ends"),
                         )
                     },
                 )
             },
-            o.optInt("left"), o.optString("ready") == "complete",
+            o.optInt("left"), o.optString("ready") == "complete", o.optJSONArray("tabs").objects().map(::filter),
         )
         val before = shelves[url]
         if (got.parts.isEmpty()) {
@@ -580,10 +602,30 @@ class Shop(private val kept: SharedPreferences, make: (String, (Engine, JSONObje
         }
         if (before?.done == true && !got.done) return // loaded again: keep the full page on screen until the new one is whole
         shelfNote = ""
-        shelves[url] = got
+        shelves[url] = if (got.tabs.isNotEmpty()) got.copy(parts = woven(joined(before?.parts ?: emptyList(), got.parts))) else got
         if (before == null || (got.done && !before.done) || got.left != before.left) { // kinds and numbers only, no names
             Diag.note("store: ${got.parts.size} blocks ${got.parts.groupingBy { it.kind }.eachCount()}, ${got.parts.sumOf { it.items.size + it.spots.size }} things, ${got.left} places still empty, for you ${got.you.isNotEmpty()}, complete ${got.done}, after ${since(mall)} ms, blocks ${o.optJSONArray("kinds")}")
         }
+    }
+
+    /** The deals grid only grows: read again from the start, for example after coming back, it keeps the deals that had been loaded further down. */
+    private fun joined(old: List<Block2>, new: List<Block2>) = new.map { p ->
+        val had = if (p.kind == "grid") old.filter { it.kind == "grid" }.flatMap { it.items } else emptyList()
+        if (had.isEmpty()) p else {
+            val now = p.items.associateBy { it.asin }
+            val there = had.mapTo(HashSet()) { it.asin }
+            p.copy(items = had.map { now[it.asin] ?: it } + p.items.filter { it.asin !in there })
+        }
+    }
+
+    /** The deals page has several rows and one endless grid: after the first row (the featured deals) six deals of the grid stand between two rows, as on Amazon's page. */
+    private fun woven(parts: List<Block2>): List<Block2> {
+        val grid = parts.firstOrNull { it.kind == "grid" } ?: return parts
+        val rows = parts.filter { it.kind == "row" }
+        val out = parts.filter { it.kind == "doors" } + rows.take(1)
+        val rest = grid.items.chunked(6)
+        val mixed = rows.drop(1).flatMapIndexed { n, row -> listOfNotNull(rest.getOrNull(n)?.let { grid.copy(items = it) }, row) }
+        return out + mixed + grid.copy(items = rest.drop((rows.size - 1).coerceAtLeast(0)).flatten()).let { if (it.items.isEmpty()) emptyList() else listOf(it) }
     }
 
     /** One of Amazon's own pages that we have no screen for. */
@@ -806,6 +848,97 @@ class Shop(private val kept: SharedPreferences, make: (String, (Engine, JSONObje
         }
     }
 
+    // ---- other sellers ----
+
+    /** Opens our list of all sellers. Amazon's page opens its own one unseen; if it has no such link, the address of that list is loaded. */
+    fun sellers(asin: String) {
+        val m = Market(asin, products[asin]?.title ?: "")
+        market = m
+        val at = now()
+        fun load() = loadSellers(asin)
+        // The page reports only what changes. If the list is still open in it from last time, nothing new would come: so first what it said last.
+        if (wanted == asin) detail.last?.optJSONObject("sellers")?.let { gotSellers(asin, it) }
+        if (wanted == asin && kindOf(detail) == "product") detail.press("sellers") { ok ->
+            Diag.note("sellers: link pressed = $ok")
+            if (!ok) load()
+        } else load()
+        main.postDelayed({
+            if (market === m && m.list == null && m.note.isEmpty()) {
+                m.note = "Amazon did not send the list within 20 seconds."
+                Diag.note("sellers: nothing after ${now() - at} ms")
+            }
+        }, 20_000)
+    }
+
+    private fun loadSellers(asin: String) {
+        productNote = ""
+        added = ""
+        wanted = asin
+        detail.load("$HOME/dp/$asin/ref=olp-opf-redir?aod=1")
+    }
+
+    private fun gotSellers(asin: String, o: JSONObject) {
+        val m = market ?: return
+        if (m.asin != asin) return
+        val got = o.optJSONArray("offers").objects().map {
+            Offer(
+                it.getInt("n"), it.optString("state"), it.optString("note"), it.optString("price"), it.optString("delivery"), it.optString("from"), it.optString("by"), it.optString("rating"), it.optString("say"),
+                it.optBoolean("can"), it.optBoolean("added"), it.optBoolean("failed"),
+            )
+        }
+        if (got.size != m.list?.size) { // numbers only, no names
+            Diag.note("sellers: ${got.size} read of ${o.optInt("total")}, with button ${got.count { it.can }}, seller named ${got.count { it.by.isNotEmpty() }}, rated ${got.count { it.rating.isNotEmpty() }}, more ${o.optBoolean("more")}")
+            m.note = ""
+        }
+        m.say = o.optString("say")
+        m.more = o.optBoolean("more")
+        m.added += got.filter { it.added }.map(m::tag)
+        m.list = got
+    }
+
+    fun moreSellers() = detail.press("moreSellers") { ok -> Diag.note("sellers: more pressed = $ok") }
+
+    /**
+     * Puts this seller's offer into the cart: the same button in Amazon's own list is pressed. That button leads Amazon's page on to the cart, so for the
+     * next seller the list is loaded once more first, and this very seller is looked for in it.
+     */
+    fun addOffer(m: Market, o: Offer) {
+        if (busy.isNotEmpty()) return
+        val tag = m.tag(o)
+        busy = tag
+        m.note = ""
+        val before = count ?: 0
+        val at = now()
+        fun failed(why: String) {
+            busy = ""
+            m.note = why
+            Diag.note("sellers: not added, $why")
+        }
+        fun press(n: Int) = detail.press("offer", n.toString()) { ok ->
+            if (!ok) failed("The button of this seller was not found on Amazon's page.") else watch(tag) {
+                val now = m.list?.firstOrNull { m.tag(it) == tag }
+                val done = (count ?: 0) > before || now?.added == true
+                if (done) {
+                    Diag.note("sellers: added in ${now() - at} ms, count $before -> $count, Amazon says added ${now?.added}")
+                    busy = ""
+                    m.added += tag
+                    if (kindOf(detail) != "product") wanted = ""
+                    loadCart()
+                } else if (now?.failed == true) failed("Amazon did not put it into the cart.")
+                done || busy != tag
+            }
+        }
+        fun open() = wanted == m.asin && kindOf(detail) == "product" && (detail.last?.optJSONObject("sellers")?.optJSONArray("offers")?.length() ?: 0) > 0
+        fun waitForList() {
+            if (busy != tag) return
+            val there = if (open()) m.list?.firstOrNull { m.tag(it) == tag } else null // the list may arrive in parts
+            if (there == null) main.postDelayed({ waitForList() }, 200) else press(there.n)
+        }
+        if (!open()) loadSellers(m.asin)
+        waitForList()
+        main.postDelayed({ if (busy == tag) failed("Amazon did not confirm it within 20 seconds.") }, 20_000)
+    }
+
     /** Another colour or size: same screen, other product. Title and photo stay until the new ones are there. */
     fun choose(asin: String) {
         val now = top as? Page.Detail ?: return
@@ -820,9 +953,12 @@ class Shop(private val kept: SharedPreferences, make: (String, (Engine, JSONObje
         detail.load("$HOME/dp/$asin")
     }
 
-    fun add(asin: String) {
+    private var many = 1 // quantity that is being added
+
+    fun add(asin: String, amount: Int = 1) {
         if (busy.isNotEmpty()) return
         busy = asin
+        many = amount
         tried = asin
         added = ""
         productNote = ""
@@ -845,7 +981,7 @@ class Shop(private val kept: SharedPreferences, make: (String, (Engine, JSONObje
     private fun pressAdd(asin: String) {
         val before = count ?: 0
         val at = now()
-        detail.press("add") { ok ->
+        detail.press("add", many.toString()) { ok ->
             if (!ok) {
                 busy = ""
                 productNote = "Add to cart: the button was not found on Amazon's page."
@@ -854,7 +990,10 @@ class Shop(private val kept: SharedPreferences, make: (String, (Engine, JSONObje
                 watch(asin) {
                     val done = (count ?: 0) > before
                     if (done) {
-                        Diag.note("add: OK in ${now() - at} ms, count $before -> $count")
+                        Diag.note("add: OK in ${now() - at} ms, asked for $many, count $before -> $count")
+                        val came = (count ?: 0) - before
+                        addedNote = if (came < many) "Amazon added only $came of $many" else if (came > 1) "$came added to cart" else "Added to cart"
+                        amounts.remove(asin)
                         busy = ""
                         added = asin
                         if (kindOf(detail) != "product") wanted = "" // the page moved on, so the next add loads it again
@@ -909,6 +1048,7 @@ class Shop(private val kept: SharedPreferences, make: (String, (Engine, JSONObje
 
     fun openCart() {
         quick?.open = false
+        market?.open = false
         if (top == Page.InCart) return
         stack.add(Page.InCart)
         if (kindOf(basket) != "cart") loadCart()
@@ -976,6 +1116,7 @@ class Shop(private val kept: SharedPreferences, make: (String, (Engine, JSONObje
 
     private fun showWeb(e: Engine, title: String, why: String) {
         quick?.open = false
+        market?.open = false
         stack.add(Page.Web(e, title, why))
         e.show(true)
         onWeb(e)
@@ -1009,6 +1150,12 @@ class Shop(private val kept: SharedPreferences, make: (String, (Engine, JSONObje
         album?.let {
             if (it.open) {
                 if (it.full) it.full = false else it.open = false
+                return true
+            }
+        }
+        market?.let {
+            if (it.open) {
+                it.open = false
                 return true
             }
         }
@@ -1056,6 +1203,7 @@ class Shop(private val kept: SharedPreferences, make: (String, (Engine, JSONObje
             }
             detail -> {
                 productNote = text
+                market?.let { if (it.list == null) it.note = text }
                 if (addWanted.isNotEmpty()) busy = ""
                 addWanted = ""
             }
@@ -1216,6 +1364,7 @@ class Shop(private val kept: SharedPreferences, make: (String, (Engine, JSONObje
     private fun gotProduct(o: JSONObject) {
         val asin = wanted
         if (asin.isEmpty() || o.optString("title").isEmpty()) return
+        o.optJSONObject("sellers")?.let { gotSellers(asin, it) }
         val p = Product(
             o.optString("title"), o.optString("brand"), o.optString("price"), o.optString("typical"), o.optString("savings"), o.optString("rating"),
             o.optString("reviews"), o.optString("availability"), o.optString("delivery"), o.optJSONArray("photos").strings(),
@@ -1243,7 +1392,7 @@ class Shop(private val kept: SharedPreferences, make: (String, (Engine, JSONObje
             },
             o.optString("badge"),
             o.optJSONArray("films").objects().map { Film(it.optString("title"), it.optString("url"), it.optString("photo"), it.optString("long")) },
-            o.optJSONArray("trail").objects().map(::filter), o.optString("brandUrl"), o.optBoolean("early"), o.optBoolean("gone"), o.optString("offers"),
+            o.optJSONArray("trail").objects().map(::filter), o.optString("brandUrl"), o.optBoolean("early"), o.optBoolean("gone"), o.optString("offers"), o.optInt("most", 1), o.optString("others"),
         )
         val before = products[asin]
         if (before?.done == true && !p.done && addWanted.isEmpty()) return // loaded again after signing in: keep the full page on screen until the new one is whole

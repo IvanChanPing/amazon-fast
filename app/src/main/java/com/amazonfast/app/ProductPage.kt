@@ -165,7 +165,21 @@ internal fun Detail(s: Shop, page: Page.Detail) {
                     }
                 }
             }
-            item("buy") { Box(Modifier.padding(vertical = 6.dp)) { Buy(s, page.asin, fresh) } }
+            item("buy") {
+                Column(Modifier.padding(vertical = 6.dp)) {
+                    Buy(s, page.asin, fresh)
+                    Shown(p != null && p.others.isNotEmpty()) { // white line with a thin frame: opens the list of all sellers
+                        val shape = RoundedCornerShape(8.dp)
+                        Row(Modifier.padding(top = 12.dp).fillMaxWidth().clickable(role = Role.Button) { s.sellers(page.asin) }.border(1.dp, Edge, shape).padding(14.dp, 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f), Arrangement.spacedBy(2.dp)) {
+                                T("Other sellers on Amazon", 15.sp, bold = true)
+                                T(lastOf(p?.others ?: ""), 14.sp, Link)
+                            }
+                            Drawn(RIGHT, 16.dp, Grey)
+                        }
+                    }
+                }
+            }
             if (parts.isNotEmpty()) {
                 item("details") { Heading("Product details") }
                 parts.forEachIndexed { n, part ->
@@ -226,7 +240,7 @@ internal fun Detail(s: Shop, page: Page.Detail) {
         Shown(pill, Modifier.align(Alignment.BottomCenter), slideInVertically(glide(200)) { it } + fadeIn(glide(140)), slideOutVertically(glide(200)) { it } + fadeOut(glide(200))) {
             Column(Modifier.fillMaxWidth().background(Color.White)) {
                 Box(Modifier.fillMaxWidth().height(1.dp).background(Edge))
-                Box(Modifier.padding(12.dp, 8.dp)) { Buy(s, page.asin, fresh) }
+                Box(Modifier.padding(12.dp, 8.dp)) { Buy(s, page.asin, fresh, false) }
             }
         }
     }
@@ -248,7 +262,7 @@ private fun firstBlocks(all: List<Block>): Int {
  * the quick look.
  */
 @Composable
-internal fun Buy(s: Shop, asin: String, p: Product?) {
+internal fun Buy(s: Shop, asin: String, p: Product?, choose: Boolean = true) {
     val open = p?.choices?.firstOrNull { c -> c.options.size > 1 && c.now.isEmpty() && c.options.none { it.on } }?.name ?: ""
     val kind = when {
         s.busy == asin -> "button"
@@ -268,8 +282,8 @@ internal fun Buy(s: Shop, asin: String, p: Product?) {
                 T("Opens Amazon's own page, where you place the order.", 12.5f.sp, Grey, m = Modifier.fillMaxWidth(), center = true)
             }
             "offers" -> Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(6.dp)) {
-                WhiteButton(lastOf(p?.offers ?: "")) { s.offers(asin) }
-                T("Sold by other sellers. Opens Amazon's own page with their prices.", 12.5f.sp, Grey, m = Modifier.fillMaxWidth(), center = true)
+                WhiteButton(lastOf(p?.offers ?: "")) { s.sellers(asin) }
+                T("Amazon does not sell it itself. Tap to compare the sellers.", 12.5f.sp, Grey, m = Modifier.fillMaxWidth(), center = true)
             }
             "gone" -> Column(Modifier.fillMaxWidth().background(Color(0xFFF0F2F2), RoundedCornerShape(8.dp)).padding(14.dp), Arrangement.spacedBy(6.dp)) {
                 T("Not available right now", 16.sp, bold = true)
@@ -279,7 +293,7 @@ internal fun Buy(s: Shop, asin: String, p: Product?) {
             "choose" -> YellowButton("Choose a ${lastOf(open).lowercase()} first", false) { }
             "none" -> Failed("NO ADD TO CART", "Amazon's page has no Add to Cart button for this one.", { s.productFallback(asin) }) { s.again(asin) }
             "added" -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                T("Added to cart", 15.sp, Green, true, m = Modifier.fillMaxWidth(), center = true)
+                T(s.addedNote, 15.sp, if (s.addedNote.startsWith("Amazon")) Red else Green, true, m = Modifier.fillMaxWidth(), center = true)
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     WhiteButton("Add another", Modifier.weight(1f)) { s.add(asin) }
                     YellowButton("Go to cart", m = Modifier.weight(1f)) { s.openCart() }
@@ -287,7 +301,42 @@ internal fun Buy(s: Shop, asin: String, p: Product?) {
             }
             else -> {
                 val adding = s.busy == asin
-                YellowButton(if (adding) "Adding..." else if (p == null || !p.canAdd) "Loading..." else if (p.early) "Pre-order: Add to Cart" else "Add to Cart", !adding && p?.canAdd == true) { s.add(asin) }
+                val many = (s.amounts[asin] ?: 1).coerceAtMost(p?.most ?: 1)
+                Column {
+                    Shown(choose && p?.canAdd == true && p.most > 1) { Amount(many, p?.most ?: 1, !adding) { s.amounts[asin] = it } }
+                    YellowButton(if (adding) "Adding..." else if (p == null || !p.canAdd) "Loading..." else if (p.early) "Pre-order: Add to Cart" else if (many > 1) "Add $many to Cart" else "Add to Cart", !adding && p?.canAdd == true) { s.add(asin, many) }
+                }
+            }
+        }
+    }
+}
+
+/** "Quantity: 1" with an arrow, as over the button on Amazon's page. A tap unrolls the numbers under it in one row to swipe; choosing one rolls them up again. */
+@Composable
+private fun Amount(now: Int, most: Int, on: Boolean, pick: (Int) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    val turn by animateFloatAsState(if (open) -180f else 0f, glide(260), label = "arrow")
+    val shape = RoundedCornerShape(8.dp)
+    Column(Modifier.padding(bottom = 10.dp)) {
+        Row(Modifier.height(40.dp).clickable(on, role = Role.Button) { open = !open }.background(Color(0xFFF0F2F2), shape).border(1.dp, Edge, shape).padding(horizontal = 14.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+            T("Quantity:", 15.sp)
+            Rolling(now.toString()) { T(it, 15.sp, bold = true) }
+            Drawn(DOWN, 14.dp, m = Modifier.graphicsLayer { rotationZ = turn })
+        }
+        Shown(open && on) {
+            LazyRow(Modifier.padding(top = 8.dp), rememberLazyListState((now - 3).coerceAtLeast(0)), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(most) { n ->
+                    val mine = n + 1 == now
+                    val wide by animateDpAsState(if (mine) 2.dp else 1.dp, glide(200), label = "frame")
+                    val color by animateColorAsState(if (mine) Link else Edge, glide(200), label = "frame colour")
+                    Box(
+                        Modifier.widthIn(min = 46.dp).height(44.dp).clickable(role = Role.RadioButton) {
+                            pick(n + 1)
+                            open = false
+                        }.border(wide, color, shape).padding(horizontal = 8.dp),
+                        Alignment.Center,
+                    ) { T("${n + 1}", 16.sp, bold = mine) }
+                }
             }
         }
     }

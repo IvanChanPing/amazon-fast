@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -44,11 +45,21 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.text.DateFormat
+import java.util.Date
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 
 // A brand's store, laid out like in Amazon's own app (eight pictures of 2026-12-30, 2:44 to 2:46), and Amazon's
@@ -118,11 +129,22 @@ internal fun StorePage(s: Shop, page: Page.Store) {
                         }
                     }
                 }
+                "doors" -> item("$key doors") {
+                    LazyRow(move(), contentPadding = PaddingValues(12.5.dp, 5.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(part.spots, { it.url }) { d ->
+                            Column(Modifier.width(92.dp).clickable(role = Role.Button) { s.follow(d.url, d.name) }, Arrangement.spacedBy(5.dp), Alignment.CenterHorizontally) {
+                                Photo(d.photo, Modifier.size(92.dp, 73.dp).clip(RoundedCornerShape(8.dp)), scale = ContentScale.Crop)
+                                T(d.name, 13.sp, center = true, lines = 2)
+                            }
+                        }
+                    }
+                }
                 "row" -> item("$key row") {
                     fun room(high: Int, there: (Item) -> Boolean) = if (part.items.any(there)) high else 0
-                    val high = (270 + room(24) { it.color.isNotEmpty() } + room(37) { it.dots.isNotEmpty() } + room(20) { it.bought.isNotEmpty() } + room(38) { it.delivery.isNotEmpty() } + room(42) { it.add }).dp // one height for all cards of a row
+                    val deals = part.items.any { it.deal.isNotEmpty() }
+                    val high = ((if (deals) 226 + room(24) { it.rating.isNotEmpty() } else 270) + room(24) { it.color.isNotEmpty() } + room(37) { it.dots.isNotEmpty() } + room(20) { it.bought.isNotEmpty() } + room(38) { it.delivery.isNotEmpty() } + room(26) { it.deal.isNotEmpty() } + room(42) { it.add }).dp // one height for all cards of a row
                     LazyRow(move().padding(vertical = 5.dp), contentPadding = PaddingValues(horizontal = 10.5.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                        items(part.items, { it.asin }) { i -> Goods(s, i, "store${page.n} $n ${i.asin}", Modifier.width(156.dp).height(high), 147) }
+                        items(part.items, { it.asin }) { i -> Goods(s, i, "store${page.n} $n ${i.asin}", Modifier.width(if (deals) 172.dp else 156.dp).height(high), 147) }
                     }
                 }
                 "one" -> part.items.forEach { i -> item("$key ${i.asin}") { Box(move()) { Wide(s, i, "store${page.n} $n ${i.asin}") } } }
@@ -204,7 +226,10 @@ private fun StoreBar(s: Shop, page: Page.Store, frame: Shelves?, first: Boolean,
                     s.storeSearch = !s.storeSearch
                 }
             }
-            Spacer(Modifier.weight(1f))
+            if (frame == null || frame.tabs.isEmpty()) Spacer(Modifier.weight(1f))
+            else LazyRow(Modifier.weight(1f).appear(), contentPadding = PaddingValues(horizontal = 7.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) { // the deals page: its groups as round white buttons, the chosen one blue
+                items(frame.tabs, { it.url }) { f -> Pill(f.name, f.url == page.url, false) { s.turn(f.url) } }
+            }
             AnimatedContent(first, transitionSpec = { fadeIn(glide(220)) togetherWith fadeOut(tween(140)) }, contentAlignment = Alignment.CenterEnd, label = "right side") { home ->
                 if (home) Tap("Share", SHARE) { share(ctx, frame?.title ?: page.name, page.url) }
                 else Row(Modifier.height(44.dp).clickable(role = Role.Button) { s.turn(root) }.padding(horizontal = 10.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
@@ -356,18 +381,46 @@ private fun Goods(s: Shop, i: Item, fly: String, m: Modifier, high: Int) {
             Eye(s, now, Modifier.align(Alignment.BottomStart))
         }
         Column(Modifier.padding(8.dp), Arrangement.spacedBy(3.dp)) {
+            if (now.off.endsWith("off")) DealLine(now)
             Colours(c, open)
             OnCard(c, now.title) { T(it, 14.sp, lines = 2) }
             if (i.rating.isNotEmpty()) Stars(i.rating, if (i.reviews.isEmpty()) "" else "(${brief(i.reviews)})")
             if (i.bought.isNotEmpty()) T(i.bought, 12.sp, Grey, lines = 1)
             OnCard(c, now.price) {
                 if (it.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (now.off.isNotEmpty()) T(now.off + " ", 19.sp, Red)
+                    if (now.off.isNotEmpty() && !now.off.endsWith("off")) T(now.off + " ", 19.sp, Red)
                     Price(it, 21.sp, 12.sp)
+                    if (now.deal.isNotEmpty() && now.typical.isNotEmpty()) BasicText(now.typical, Modifier.padding(start = 6.dp), words(12.5.sp, Grey).copy(textDecoration = TextDecoration.LineThrough), maxLines = 1)
                 } else T("See options", 14.sp, Link)
             }
             if (now.delivery.isNotEmpty()) T(now.delivery, 12.5.sp, lines = 2)
             if (i.add) IntoCart(s, now, Modifier.fillMaxWidth().padding(top = 5.dp))
+        }
+    }
+}
+
+/** As on Amazon's deals page: a red box "22% off", and beside it in red "Limited time deal" or the time that is left, which runs. */
+@Composable
+private fun DealLine(i: Item) {
+    Row(Modifier.padding(bottom = 2.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+        T(i.off, 12.5.sp, Color.White, lines = 1, m = Modifier.background(Red, RoundedCornerShape(4.dp)).padding(horizontal = 6.dp, vertical = 2.dp))
+        if (i.ends == 0L) T(i.deal, 12.sp, Red, true, 1) else {
+            // The clock is only drawn anew, not laid out: a text that changes every second would keep a screen reader busy without end.
+            var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+            LaunchedEffect(i.ends) {
+                while (now < i.ends) {
+                    delay(1000)
+                    now = System.currentTimeMillis()
+                }
+            }
+            val pen = rememberTextMeasurer()
+            val style = words(12.sp, Red, true)
+            val room = with(LocalDensity.current) { pen.measure("Ends in 88:88:88", style, maxLines = 1).size.let { DpSize(it.width.toDp(), it.height.toDp()) } }
+            val said = "Ends at " + remember(i.ends) { DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(i.ends)) }
+            Spacer(Modifier.size(room).semantics { contentDescription = said }.drawBehind {
+                val left = (i.ends - now).coerceAtLeast(0) / 1000
+                drawText(pen, if (left == 0L) "Ended" else "Ends in ${left / 3600}:${"%02d".format(left / 60 % 60)}:${"%02d".format(left % 60)}", style = style, maxLines = 1)
+            })
         }
     }
 }

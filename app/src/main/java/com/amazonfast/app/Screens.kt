@@ -173,6 +173,7 @@ fun Screens(s: Shop) {
                 Spacer(Modifier.fillMaxWidth().background(Color.White).navigationBarsPadding())
             }
             s.quick?.let { key(it) { QuickLook(s, it) } }
+            s.market?.let { key(it) { SellerSheet(s, it) } }
             s.album?.let { if (albumFits()) key(it) { AlbumSheet(s, it) } }
             s.zoom?.let { key(it) { Viewer(s, it) } }
             val film = remember { arrayOfNulls<Film>(1) } // stays while the player slides away

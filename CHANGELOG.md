@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.6.7 (2026-12-30)
+- Today's Deals: the groups (Lightning Deals, Outlet and so on) stay at the top while you scroll, and the featured cards no longer have empty space.
+- The running time on deals no longer disturbs screen readers.
+- Fixed: the list of other sellers showed only the first seller, failed when it was opened a second time, and could add from one seller only.
+
+## 0.6.6 (2026-12-30)
+- Today's Deals has its own screen: categories, featured deals, all groups such as Lightning Deals, and a grid with discount, new price, old price and the time that is left. More deals load as you go down.
+- Other sellers: a list slides up with every seller's price, condition, delivery and rating, each with its own Add to Cart.
+- Choose the quantity before adding to the cart, on the product page and in the quick look.
+- If Amazon puts fewer into the cart than you asked for, the app says so.
+
 ## 0.6.5 (2026-12-30)
 - Fixed: after choosing a photo in the new sheet, the phone's big photo picker opened on top of the results.
 - Grey squares fill the sheet until the phone's photo picker has started.

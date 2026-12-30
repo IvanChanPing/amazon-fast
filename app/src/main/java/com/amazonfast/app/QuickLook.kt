@@ -46,24 +46,30 @@ import kotlinx.coroutines.launch
  * beside it, Back, or a pull downwards; the sheet follows the finger.
  */
 @Composable
-internal fun QuickLook(s: Shop, q: Quick) {
+internal fun QuickLook(s: Shop, q: Quick) = Sheet(q.open, { q.open = false }, { if (s.quick === q) s.quick = null }) { Glance(s, q) }
+
+/** A white sheet from below over the darkened page, 88 % high, with a small grey bar to pull it by and a cross. `shut` = it is to close, `gone` = it has. */
+@Composable
+internal fun Sheet(open: Boolean, shut: () -> Unit, gone: () -> Unit, body: @Composable ColumnScope.() -> Unit) {
+    val up by rememberUpdatedState(open)
+    val close by rememberUpdatedState(shut)
     val t = remember { Animatable(1f) } // 1 = below the screen, 0 = up
     val high = remember { intArrayOf(1) }
     val scope = rememberCoroutineScope()
-    LaunchedEffect(q.open) {
-        if (q.open) t.animateTo(0f, glide(340)) else {
+    LaunchedEffect(open) {
+        if (open) t.animateTo(0f, glide(340)) else {
             t.animateTo(1f, tween(240))
-            if (s.quick === q) s.quick = null
+            gone()
         }
     }
     fun move(by: Float) {
-        if (q.open) scope.launch { t.snapTo((t.value + by / high[0]).coerceIn(0f, 1f)) }
+        if (up) scope.launch { t.snapTo((t.value + by / high[0]).coerceIn(0f, 1f)) }
     }
     fun release(speed: Float) {
-        if (!q.open) return
-        if (t.value > .2f || speed > 1500f) q.open = false else scope.launch { t.animateTo(0f, glide(240)) }
+        if (!up) return
+        if (t.value > .2f || speed > 1500f) close() else scope.launch { t.animateTo(0f, glide(240)) }
     }
-    val pull = remember(q) {
+    val pull = remember {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset { // pulled down a little and now up again: first the sheet, then its content
                 if (available.y >= 0f || t.value == 0f || source != NestedScrollSource.UserInput) return Offset.Zero
@@ -84,7 +90,23 @@ internal fun QuickLook(s: Shop, q: Quick) {
             }
         }
     }
+    Box(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize().drawBehind { drawRect(Color.Black, alpha = .6f * (1f - t.value)) }.pointerInput(Unit) { detectTapGestures { close() } })
+        Column(
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(.88f).onSizeChanged { high[0] = it.height.coerceAtLeast(1) }.graphicsLayer { translationY = t.value * size.height }
+                .nestedScroll(pull).clip(RoundedCornerShape(14.dp, 14.dp)).background(Color.White).pointerInput(Unit) { detectTapGestures { } },
+        ) {
+            Box(Modifier.fillMaxWidth().height(44.dp).draggable(rememberDraggableState { move(it) }, Orientation.Vertical, onDragStopped = { release(it) })) {
+                Box(Modifier.align(Alignment.TopCenter).padding(top = 8.dp).size(36.dp, 4.dp).background(Edge, CircleShape))
+                Box(Modifier.align(Alignment.CenterEnd)) { Tap("Close", CROSS, 15.dp) { close() } }
+            }
+            body()
+        }
+    }
+}
 
+@Composable
+private fun ColumnScope.Glance(s: Shop, q: Quick) {
     val fresh = s.products[q.asin]
     val held = remember { arrayOfNulls<Product>(1) } // another size or colour: the old one stays, paler, until the new one is there
     if (fresh != null) held[0] = fresh
@@ -96,64 +118,52 @@ internal fun QuickLook(s: Shop, q: Quick) {
     val pager = rememberPagerState { photos.size }
     LaunchedEffect(q.asin) { if (pager.currentPage > 0) pager.scrollToPage(0) }
 
-    Box(Modifier.fillMaxSize()) {
-        Box(Modifier.fillMaxSize().drawBehind { drawRect(Color.Black, alpha = .6f * (1f - t.value)) }.pointerInput(q) { detectTapGestures { q.open = false } })
-        Column(
-            Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(.88f).onSizeChanged { high[0] = it.height.coerceAtLeast(1) }.graphicsLayer { translationY = t.value * size.height }
-                .nestedScroll(pull).clip(RoundedCornerShape(14.dp, 14.dp)).background(Color.White).pointerInput(Unit) { detectTapGestures { } },
-        ) {
-            Box(Modifier.fillMaxWidth().height(44.dp).draggable(rememberDraggableState { move(it) }, Orientation.Vertical, onDragStopped = { release(it) })) {
-                Box(Modifier.align(Alignment.TopCenter).padding(top = 8.dp).size(36.dp, 4.dp).background(Edge, CircleShape))
-                Box(Modifier.align(Alignment.CenterEnd)) { Tap("Close", CROSS, 15.dp) { q.open = false } }
-            }
-            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(start = 14.dp, end = 14.dp, bottom = 14.dp), Arrangement.spacedBy(9.dp)) {
-                val place = remember { arrayOf(Rect.Zero) }
-                HorizontalPager(pager, Modifier.fillMaxWidth().height(270.dp).onGloballyPositioned { place[0] = it.boundsInRoot() }, flingBehavior = PagerDefaults.flingBehavior(pager, snapAnimationSpec = glide(280))) { n ->
-                    photos.getOrNull(n)?.let { Photo(it, Modifier.fillMaxSize().clickable { if (p != null) s.zoom = Zoom(photos, n, place[0]) }, if (n == 0) before else "") }
-                }
-                Row(Modifier.fillMaxWidth().height(12.dp), Arrangement.Center, Alignment.CenterVertically) {
-                    if (photos.size > 1) Row(Modifier.appear()) {
-                        repeat(photos.size) {
-                            val on = it == pager.currentPage
-                            val wide by animateDpAsState(if (on) 16.dp else 7.dp, glide(220), label = "dot")
-                            val color by animateColorAsState(if (on) Teal else Edge, glide(220), label = "dot colour")
-                            Box(Modifier.padding(horizontal = 3.5f.dp).size(wide, 7.dp).background(color, CircleShape))
-                        }
-                    }
-                }
-                val title = if (q.asin == q.from.asin && q.from.title.length >= (p?.title?.length ?: 0)) q.from.title else p?.title?.ifEmpty { null } ?: q.from.title
-                Soft(title) { T(it, 16.sp, lines = 3) }
-                Stars(p?.rating?.ifEmpty { null } ?: known?.rating ?: "", p?.reviews?.ifEmpty { null } ?: known?.reviews ?: "", Link)
-                Column(Modifier.waits(p != null && fresh == null), Arrangement.spacedBy(9.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (p != null && p.savings.isNotEmpty()) T(p.savings + "  ", 23.sp, Red, m = Modifier.appear())
-                        Soft(p?.price?.ifEmpty { null } ?: known?.price ?: "") { Price(it, 28.sp, 14.sp) }
-                    }
-                    val delivery = p?.delivery?.ifEmpty { null } ?: known?.delivery ?: ""
-                    if (delivery.isNotEmpty()) Soft(delivery) { T(it, 14.sp) }
-                    if (p != null) Column(Modifier.appear(), Arrangement.spacedBy(9.dp)) {
-                        if (p.availability.isNotEmpty()) T(p.availability, 15.sp, if (p.availability.startsWith("In Stock")) Green else Red)
-                        p.choices.forEach { c -> Choices(c, q.asin) { s.glance(q, it) } }
-                        val points = remember(p) { p.parts.flatMap { it.blocks }.filter { it.k == "li" }.take(6) }
-                        if (points.isNotEmpty()) T("About this item", 17.sp, bold = true, m = Modifier.padding(top = 6.dp))
-                        points.forEach { b ->
-                            Row {
-                                T("•  ", 14.sp)
-                                T(b.a, 14.sp)
-                            }
-                        }
-                    }
-                }
-                if (p == null && s.productNote.isEmpty()) Column(Modifier.breathe(), Arrangement.spacedBy(10.dp)) {
-                    listOf(.5f, .9f, .75f).forEach { Box(Modifier.fillMaxWidth(it).height(15.dp).background(Wait, RoundedCornerShape(4.dp))) }
-                }
-                Row(Modifier.fillMaxWidth().clickable(role = Role.Button) { s.open(q.asin, q.from.takeIf { it.asin == q.asin }) }.padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    T("See all details", 16.sp, Link, m = Modifier.weight(1f))
-                    Drawn(RIGHT, 15.dp, Link, 2.6f)
+    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(start = 14.dp, end = 14.dp, bottom = 14.dp), Arrangement.spacedBy(9.dp)) {
+        val place = remember { arrayOf(Rect.Zero) }
+        HorizontalPager(pager, Modifier.fillMaxWidth().height(270.dp).onGloballyPositioned { place[0] = it.boundsInRoot() }, flingBehavior = PagerDefaults.flingBehavior(pager, snapAnimationSpec = glide(280))) { n ->
+            photos.getOrNull(n)?.let { Photo(it, Modifier.fillMaxSize().clickable { if (p != null) s.zoom = Zoom(photos, n, place[0]) }, if (n == 0) before else "") }
+        }
+        Row(Modifier.fillMaxWidth().height(12.dp), Arrangement.Center, Alignment.CenterVertically) {
+            if (photos.size > 1) Row(Modifier.appear()) {
+                repeat(photos.size) {
+                    val on = it == pager.currentPage
+                    val wide by animateDpAsState(if (on) 16.dp else 7.dp, glide(220), label = "dot")
+                    val color by animateColorAsState(if (on) Teal else Edge, glide(220), label = "dot colour")
+                    Box(Modifier.padding(horizontal = 3.5f.dp).size(wide, 7.dp).background(color, CircleShape))
                 }
             }
-            Box(Modifier.fillMaxWidth().height(1.dp).background(Edge))
-            Box(Modifier.navigationBarsPadding().padding(12.dp, 8.dp)) { Buy(s, q.asin, fresh) }
+        }
+        val title = if (q.asin == q.from.asin && q.from.title.length >= (p?.title?.length ?: 0)) q.from.title else p?.title?.ifEmpty { null } ?: q.from.title
+        Soft(title) { T(it, 16.sp, lines = 3) }
+        Stars(p?.rating?.ifEmpty { null } ?: known?.rating ?: "", p?.reviews?.ifEmpty { null } ?: known?.reviews ?: "", Link)
+        Column(Modifier.waits(p != null && fresh == null), Arrangement.spacedBy(9.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (p != null && p.savings.isNotEmpty()) T(p.savings + "  ", 23.sp, Red, m = Modifier.appear())
+                Soft(p?.price?.ifEmpty { null } ?: known?.price ?: "") { Price(it, 28.sp, 14.sp) }
+            }
+            val delivery = p?.delivery?.ifEmpty { null } ?: known?.delivery ?: ""
+            if (delivery.isNotEmpty()) Soft(delivery) { T(it, 14.sp) }
+            if (p != null) Column(Modifier.appear(), Arrangement.spacedBy(9.dp)) {
+                if (p.availability.isNotEmpty()) T(p.availability, 15.sp, if (p.availability.startsWith("In Stock")) Green else Red)
+                p.choices.forEach { c -> Choices(c, q.asin) { s.glance(q, it) } }
+                val points = remember(p) { p.parts.flatMap { it.blocks }.filter { it.k == "li" }.take(6) }
+                if (points.isNotEmpty()) T("About this item", 17.sp, bold = true, m = Modifier.padding(top = 6.dp))
+                points.forEach { b ->
+                    Row {
+                        T("•  ", 14.sp)
+                        T(b.a, 14.sp)
+                    }
+                }
+            }
+        }
+        if (p == null && s.productNote.isEmpty()) Column(Modifier.breathe(), Arrangement.spacedBy(10.dp)) {
+            listOf(.5f, .9f, .75f).forEach { Box(Modifier.fillMaxWidth(it).height(15.dp).background(Wait, RoundedCornerShape(4.dp))) }
+        }
+        Row(Modifier.fillMaxWidth().clickable(role = Role.Button) { s.open(q.asin, q.from.takeIf { it.asin == q.asin }) }.padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            T("See all details", 16.sp, Link, m = Modifier.weight(1f))
+            Drawn(RIGHT, 15.dp, Link, 2.6f)
         }
     }
+    Box(Modifier.fillMaxWidth().height(1.dp).background(Edge))
+    Box(Modifier.navigationBarsPadding().padding(12.dp, 8.dp)) { Buy(s, q.asin, fresh) }
 }
