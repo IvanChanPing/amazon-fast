@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.6.5 (2026-12-30)
+- Fixed: after choosing a photo in the new sheet, the phone's big photo picker opened on top of the results.
+- Grey squares fill the sheet until the phone's photo picker has started.
+
+## 0.6.4 (2026-12-30)
+- The photo sheet has the light blue of Amazon's logo instead of wood and yellow.
+
+## 0.6.3 (2026-12-30)
+- Photo search: your photos now open in a sheet inside the app, in Amazon's colors. It slides up to half the screen; pull it up for search and albums, pull it down to close.
+
+## 0.6.2 (2026-12-30)
+- Filters work as in Amazon's app: tap as many as you like, they turn blue, and "Show results" loads them all together. Open the filter again and your choices are still there, with "Clear" to take them away.
+- The button with the sliders shows how many filters are on.
+- The store link on clothes, cosmetics and others reads "Visit the X Store" instead of a jumble.
+- Things that only other sellers have show a button such as "1 option from $18.90", which opens Amazon's page with their prices. Before, this was shown as a failure.
+- Stars in stores are filled again (they read "4.54.5"), and the number of reviews no longer breaks into two lines.
+- Quick look: after picking another color it no longer shows the price of the first one while Amazon has none.
+- "Go on with Amazon's page" always opens the product you are on.
+
+## 0.6.1 (2026-12-30)
+- Clothes: the brand is back on the product page and can be tapped, also where Amazon has no line for it; without a store it opens the brand's products. In the results the real title stands under the brand.
+- Pick a color right on a card, in the results and in stores: the photo, title and price change on the card, and a tap opens the product in that color.
+- The eye button on photos opens a quick look from below: photos, price, sizes and colors, the main points and the buy button, without leaving the list.
+- Things that are not out yet have a "Pre-order now" button, which opens Amazon's own page. Before, this was shown as a failure. "Not available right now" and "Choose a size first" are said calmly too.
+- The menu of a store is a drawer from the left, as in Amazon's app; pages with more pages under them slide in.
+- Animations where there were none: Amazon's own page slides away when closed, the video player slides in and out, and words, prices, icons, loading blocks, sign-in cards and failure boxes fade instead of jumping.
+
 ## 0.6.0 (2026-12-30)
 - Store pages of brands in our own screen, laid out like in Amazon's app: wide picture, white bar with menu, search and share that stays at the top, big picture tiles, videos, product cards with colour dots and Add to cart, Home / For You where Amazon has it.
 - The brand name on a product page can be tapped: "Visit the X Store" opens the store, "Brand: X" the list of that brand.

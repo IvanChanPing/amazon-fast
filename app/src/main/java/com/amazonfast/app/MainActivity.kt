@@ -28,6 +28,7 @@ class MainActivity : ComponentActivity() {
         val root = FrameLayout(this)
         val screens = ComposeView(this)
         val engines = mutableListOf<Engine>()
+        var front: Engine? = null // the page of Amazon that the person sees
         var above = 0
         var below = 0
         fun put(e: Engine) {
@@ -47,12 +48,19 @@ class MainActivity : ComponentActivity() {
                     put(it)
                 }
             },
-            { e ->
-                (e ?: screens).bringToFront()
-                if (e != null) { // slides in from the right, like every other page
+            { e -> // Amazon's page slides in from the right and out again, like every other page
+                val gone = front
+                front = e
+                if (e != null) {
+                    e.bringToFront()
                     e.translationX = root.width.toFloat()
-                    e.animate().translationX(0f).setDuration(300).interpolator = PathInterpolator(.2f, 0f, 0f, 1f)
-                }
+                    e.animate().translationX(0f).setDuration(300).setInterpolator(PathInterpolator(.2f, 0f, 0f, 1f)).withEndAction(null)
+                } else if (gone != null) {
+                    gone.animate().translationX(root.width.toFloat()).setDuration(300).setInterpolator(PathInterpolator(.2f, 0f, 0f, 1f)).withEndAction {
+                        if (front == null) screens.bringToFront()
+                        gone.translationX = 0f
+                    }
+                } else screens.bringToFront()
             },
         )
         screens.setContent { Screens(shop) }

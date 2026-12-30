@@ -96,23 +96,33 @@ internal fun LensPage(s: Shop) {
             Box(Modifier.align(Alignment.CenterEnd)) { Tap("How it works", HELP, 21.dp, color = Color.White) { s.page("Photo search", "/visual-search/help/stylesnap") } }
         }
         Box(Modifier.weight(1f).fillMaxWidth().padding(vertical = 18.dp), Alignment.Center) {
-            val photo = s.seen
-            if (photo == null) Example() else Seen(s, photo)
+            Soft(s.seen, Modifier.fillMaxSize(), Alignment.Center) { photo -> if (photo == null) Example() else Seen(s, photo) }
         }
-        if (s.lensNote.isNotEmpty()) Column(Modifier.appear().fillMaxWidth().background(Red, RoundedCornerShape(8.dp)).padding(14.dp), Arrangement.spacedBy(8.dp)) {
-            T("PHOTO SEARCH FAILED", 19.sp, Color.White, true)
-            T(s.lensNote, 15.sp, Color.White)
-            Box(Modifier.fillMaxWidth().height(42.dp).clickable(role = Role.Button) { s.lookAgain() }.background(Color.White, CircleShape), Alignment.Center) { T("Try again", 15.sp, Red, true) }
-        } else T(
+        val why = lastOf(s.lensNote)
+        Soft(
             when {
+                s.lensNote.isNotEmpty() -> "failed"
                 s.seen == null -> "Find it with an image"
                 s.lensBusy -> "Looking at your photo..."
                 else -> "Tap what you are looking for"
             },
-            25.sp, Color.White, true, center = true,
-        )
+            Modifier.fillMaxWidth(), Alignment.Center,
+        ) { say ->
+            if (say != "failed") T(say, 25.sp, Color.White, true, center = true, m = Modifier.fillMaxWidth())
+            else Column(Modifier.fillMaxWidth().background(Red, RoundedCornerShape(8.dp)).padding(14.dp), Arrangement.spacedBy(8.dp)) {
+                T("PHOTO SEARCH FAILED", 19.sp, Color.White, true)
+                T(why, 15.sp, Color.White)
+                Box(Modifier.fillMaxWidth().height(42.dp).clickable(role = Role.Button) { s.lookAgain() }.background(Color.White, CircleShape), Alignment.Center) { T("Try again", 15.sp, Red, true) }
+            }
+        }
         Row(Modifier.fillMaxWidth().padding(top = 20.dp, bottom = 46.dp), Arrangement.SpaceEvenly) {
-            Door("Photo", SEND) { start("picture chooser") { choose.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) } }
+            Door("Photo", SEND) {
+                val window = { start("picture chooser") { choose.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) } }
+                if (albumFits()) s.album = Album({ u ->
+                    val photo = lazy { small(ctx, u) } // read once: the sheet is gone by the time of a second try
+                    s.look { photo.value }
+                }) { window() } else window()
+            }
             Door("Camera", SEARCH) { start("camera app") { camera.launch(shot) } }
             Door("Barcode", BARS) {
                 start("barcode scanner") {

@@ -3,6 +3,7 @@ package com.amazonfast.app
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
@@ -120,21 +121,21 @@ internal fun HomePage(s: Shop) {
     LaunchedEffect(down) { s.homeDown = down }
     LazyColumn(Modifier.fillMaxSize(), list, contentPadding = PaddingValues(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
         item("top") { Box(Modifier.fillMaxWidth().height(barHigh() + 50.dp).homeTop(s)) } // bar and shop buttons float over it
-        if (s.homeNote.isNotEmpty()) item("failed") { Box(Modifier.padding(horizontal = 14.dp)) { Failed("HOME FAILED", s.homeNote, { s.homeFallback() }) { s.reloadHome() } } }
+        if (s.homeNote.isNotEmpty()) item("failed") { Box(move().padding(horizontal = 14.dp)) { Failed("HOME FAILED", s.homeNote, { s.homeFallback() }) { s.reloadHome() } } }
         if (big.isNotEmpty()) item("big") {
             LazyRow(Modifier.appear(), row, contentPadding = PaddingValues(horizontal = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(big, { it.items[0].photo }) { c -> BigPicture(c) { s.follow(c.items[0].url, c.title) } }
             }
         }
         if (cards != null && s.signedIn == false) item("sign in") {
-            Column(Modifier.appear().padding(horizontal = 14.dp), Arrangement.spacedBy(10.dp)) {
+            Column(move().padding(horizontal = 14.dp), Arrangement.spacedBy(10.dp)) {
                 T("Sign in for the best experience", 21.sp, bold = true)
                 YellowButton("Sign in securely") { s.signIn() }
             }
         }
-        items(small, { "${it.title} ${it.items[0].photo}" }) { c -> Box(Modifier.animateItem(glide(240), null, null)) { PictureCard(c) { url, name -> s.follow(url, name) } } }
+        items(small, { "${it.title} ${it.items[0].photo}" }) { c -> Box(move()) { PictureCard(c) { url, name -> s.follow(url, name) } } }
         if (cards == null && s.homeNote.isEmpty()) item("waiting") {
-            Column(Modifier.breathe().padding(horizontal = 14.dp), Arrangement.spacedBy(14.dp)) {
+            Column(move().breathe().padding(horizontal = 14.dp), Arrangement.spacedBy(14.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { repeat(2) { Block(245.dp, 330.dp, 14.dp) } }
                 Block(180.dp, 24.dp)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { repeat(2) { Box(Modifier.weight(1f)) { Block(null, 160.dp, 12.dp) } } }
@@ -258,12 +259,26 @@ internal fun Results(s: Shop, r: Listing) {
             Column {
                 LazyRow(Modifier.fillMaxWidth(), contentPadding = PaddingValues(8.dp, 7.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     item("all") {
-                        Box(Modifier.size(54.dp, 34.dp).clickable(role = Role.Button) {
+                        val many = if (s.list === r) s.chosen() else 0
+                        val wide by animateDpAsState(if (many > 0) 67.dp else 54.dp, glide(220), label = "all filters")
+                        val edge by animateColorAsState(if (s.panelOpen || many > 0) Link else Color(0xFF888C8C), glide(200), label = "all filters edge")
+                        Box(Modifier.size(wide, 34.dp).clickable(role = Role.Button) {
                             s.drop = ""
                             s.panelOpen = true
-                        }.border(if (s.panelOpen) 2.dp else 1.dp, if (s.panelOpen) Link else Color(0xFF888C8C), CircleShape), Alignment.Center) { Drawn(SLIDERS, 19.dp) }
+                        }.border(if (s.panelOpen || many > 0) 2.dp else 1.dp, edge, CircleShape)) { // as in Amazon's app: a blue spot with the number of chosen filters in front of the sliders
+                            Shown(many > 0, Modifier.align(Alignment.CenterStart).padding(start = 7.dp), fadeIn(glide(200)), fadeOut(tween(160))) {
+                                val said = lastOf(if (many > 0) "$many" else "")
+                                Box(Modifier.size(20.dp).background(Link, CircleShape), Alignment.Center) { Rolling(said) { T(it, 13.sp, Color.White, true, 1) } }
+                            }
+                            Box(Modifier.align(Alignment.CenterEnd).padding(end = if (many > 0) 14.dp else 17.5f.dp)) { Drawn(SLIDERS, 19.dp) }
+                        }
                     }
-                    items(r.filters, { it.name }) { f -> Pill(f.name, f.on, f.options.isNotEmpty(), s.drop == f.name) { if (f.options.isEmpty()) s.pick(f) else s.drop = if (s.drop == f.name) "" else f.name } }
+                    items(r.filters, { it.name }) { f -> Box(move()) { Pill(f.name, s.isOn(f), f.options.isNotEmpty(), s.drop == f.name) {
+                        if (f.options.isEmpty()) { // a single one, prime for example: nothing to choose, so it loads at once
+                            s.pick(f)
+                            s.show()
+                        } else if (s.drop == f.name) s.closeFilters() else s.drop = f.name
+                    } } }
                 }
                 Box(Modifier.fillMaxWidth().height(1.dp).background(Edge))
             }
@@ -276,31 +291,33 @@ internal fun Results(s: Shop, r: Listing) {
                 }
             }
             items(rows, { it[0].asin }, { it.size }) { row ->
-                if (r.grid) Row(Modifier.animateItem(glide(240), null, null).height(IntrinsicSize.Min), Arrangement.spacedBy(6.dp)) {
-                    row.forEach { i -> Tile(i, Modifier.weight(1f).fillMaxHeight()) { s.open(i.asin, i, "result ${i.asin}") } }
+                if (r.grid) Row(move().height(IntrinsicSize.Min), Arrangement.spacedBy(6.dp)) {
+                    row.forEach { i -> Tile(s, i, Modifier.weight(1f).fillMaxHeight()) }
                     if (row.size == 1) Spacer(Modifier.weight(1f))
-                } else Result(row[0], Modifier.animateItem(glide(240), null, null)) { s.open(row[0].asin, row[0], "result ${row[0].asin}") }
+                } else Result(s, row[0], move())
             }
             item("end") {
-                if (r.note.isNotEmpty()) {
-                    Box(Modifier.padding(10.dp)) { Failed("SEARCH FAILED", r.note, { s.searchFallback() }) { s.retry() } }
-                } else if (r.nothing) {
-                    Column(Modifier.appear().fillMaxWidth().padding(horizontal = 14.dp, vertical = 30.dp), Arrangement.spacedBy(12.dp), Alignment.CenterHorizontally) {
-                        val digits = r.query.length >= 8 && r.query.all { it.isDigit() }
-                        T("No results", 21.sp, bold = true)
-                        T(if (digits) "Amazon's website does not know this barcode number. A photo of the product finds it more often." else "Amazon found nothing for \"${r.label.ifEmpty { r.query }}\".", 15.sp, Grey, center = true)
-                        WhiteButton("Search with a photo") { s.openLens() }
-                    }
-                } else if (r.searching) {
-                    Column(Modifier.breathe(), Arrangement.spacedBy(14.dp)) {
-                        repeat(if (r.items.isEmpty()) 5 else 1) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                Block(140.dp, 176.dp)
-                                Column(Modifier.padding(top = 14.dp), Arrangement.spacedBy(12.dp)) { listOf(180.dp to 22.dp, 96.dp to 14.dp, 120.dp to 26.dp, 96.dp to 10.dp, 70.dp to 10.dp).forEach { (w, h) -> Block(w, h) } }
+                val why = lastOf(r.note)
+                Soft(if (r.note.isNotEmpty()) "failed" else if (r.nothing) "nothing" else if (!r.searching) "end" else if (r.items.isEmpty()) "first" else "more", move().fillMaxWidth()) { state ->
+                    when (state) {
+                        "failed" -> Box(Modifier.padding(10.dp)) { Failed("SEARCH FAILED", why, { s.searchFallback() }) { s.retry() } }
+                        "nothing" -> Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 30.dp), Arrangement.spacedBy(12.dp), Alignment.CenterHorizontally) {
+                            val digits = r.query.length >= 8 && r.query.all { it.isDigit() }
+                            T("No results", 21.sp, bold = true)
+                            T(if (digits) "Amazon's website does not know this barcode number. A photo of the product finds it more often." else "Amazon found nothing for \"${r.label.ifEmpty { r.query }}\".", 15.sp, Grey, center = true)
+                            WhiteButton("Search with a photo") { s.openLens() }
+                        }
+                        "end" -> T("End of the results.", 15.sp, Grey, center = true, m = Modifier.fillMaxWidth().padding(24.dp))
+                        else -> Column(Modifier.breathe(), Arrangement.spacedBy(14.dp)) {
+                            repeat(if (state == "first") 5 else 1) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    Block(140.dp, 176.dp)
+                                    Column(Modifier.padding(top = 14.dp), Arrangement.spacedBy(12.dp)) { listOf(180.dp to 22.dp, 96.dp to 14.dp, 120.dp to 26.dp, 96.dp to 10.dp, 70.dp to 10.dp).forEach { (w, h) -> Block(w, h) } }
+                                }
                             }
                         }
                     }
-                } else T("End of the results.", 15.sp, Grey, center = true, m = Modifier.fillMaxWidth().padding(24.dp))
+                }
             }
         }
         if (s.list === r) DropPanel(s)
@@ -336,33 +353,41 @@ internal fun Pill(name: String, chosen: Boolean, more: Boolean, open: Boolean = 
     }
     Row(Modifier.height(34.dp).then(peak).clickable(role = Role.Button, onClick = tap).background(ground, CircleShape).border(if (on) 2.dp else 1.dp, edge, CircleShape).padding(horizontal = 13.dp), Arrangement.spacedBy(5.dp), Alignment.CenterVertically) {
         T(name, 14.sp, lines = 1)
-        if (more) Drawn(DOWN, 13.dp, Grey, 3f, m = Modifier.graphicsLayer { rotationZ = turn })
+        if (more) Drawn(DOWN, 13.dp, edge, 3f, m = Modifier.graphicsLayer { rotationZ = turn })
     }
 }
 
 /** One under the other: photo on grey at the left (140), text at the right, thin rounded frame. */
 @Composable
-private fun Result(i: Item, m: Modifier, tap: () -> Unit) {
-    Row(m.fillMaxWidth().height(IntrinsicSize.Min).clickable(onClick = tap).clip(RoundedCornerShape(5.dp)).border(1.dp, Edge, RoundedCornerShape(5.dp))) {
+private fun Result(s: Shop, i: Item, m: Modifier) {
+    val c = painted(s, i)
+    val now = c.item
+    val open = { s.open(now.asin, now, "result ${i.asin}") }
+    Row(m.fillMaxWidth().height(IntrinsicSize.Min).clickable(onClick = open).clip(RoundedCornerShape(5.dp)).border(1.dp, Edge, RoundedCornerShape(5.dp))) {
         Box(Modifier.width(140.dp).heightIn(min = 176.dp).fillMaxHeight().background(Pale), Alignment.Center) {
-            Ahead(i.photo)
-            Photo(i.photo, Modifier.size(128.dp, 164.dp).flies("result ${i.asin}"))
-            Badge(i.badge, Modifier.align(Alignment.TopStart))
+            Ahead(now.photo)
+            CardPhoto(now.photo, Modifier.size(128.dp, 164.dp).flies("result ${i.asin}"))
+            Badge(now.badge, Modifier.align(Alignment.TopStart))
+            Eye(s, now, Modifier.align(Alignment.BottomStart))
         }
-        Facts(i, Modifier.weight(1f).padding(12.dp), 4)
+        Facts(c, Modifier.weight(1f).padding(12.dp), 4, open)
     }
 }
 
 /** Two in a row, as Amazon shows clothes: tall photo on grey, text under it. */
 @Composable
-private fun Tile(i: Item, m: Modifier, tap: () -> Unit) {
-    Column(m.clickable(onClick = tap).clip(RoundedCornerShape(5.dp)).border(1.dp, Edge, RoundedCornerShape(5.dp))) {
+private fun Tile(s: Shop, i: Item, m: Modifier) {
+    val c = painted(s, i)
+    val now = c.item
+    val open = { s.open(now.asin, now, "result ${i.asin}") }
+    Column(m.clickable(onClick = open).clip(RoundedCornerShape(5.dp)).border(1.dp, Edge, RoundedCornerShape(5.dp))) {
         Box(Modifier.fillMaxWidth().height(230.dp).background(Pale), Alignment.Center) {
-            Ahead(i.photo)
-            Photo(i.photo, Modifier.fillMaxSize().padding(8.dp).flies("result ${i.asin}"))
-            Badge(i.badge, Modifier.align(Alignment.TopStart))
+            Ahead(now.photo)
+            CardPhoto(now.photo, Modifier.fillMaxSize().padding(8.dp).flies("result ${i.asin}"))
+            Badge(now.badge, Modifier.align(Alignment.TopStart))
+            Eye(s, now, Modifier.align(Alignment.BottomStart))
         }
-        Facts(i, Modifier.padding(9.dp), 3)
+        Facts(c, Modifier.padding(9.dp), 3, open)
     }
 }
 
@@ -373,16 +398,21 @@ private fun Badge(name: String, m: Modifier) {
 }
 
 @Composable
-private fun Facts(i: Item, m: Modifier, lines: Int) {
+private fun Facts(c: Painted, m: Modifier, lines: Int, open: () -> Unit) {
+    val i = c.item
     Column(m, Arrangement.spacedBy(3.dp)) {
+        Colours(c, open)
         if (i.sponsored) T("Sponsored", 12.sp, Grey)
-        T(i.title, 14.sp, lines = lines)
+        if (i.brand.isNotEmpty()) T(i.brand, 14.sp, bold = true, lines = 1)
+        OnCard(c, i.title) { T(it, 14.sp, lines = lines) }
         Stars(i.rating, i.reviews)
         if (i.bought.isNotEmpty()) T(i.bought, 12.sp, Grey)
-        if (i.price.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically) {
-            Price(i.price, 22.sp, 12.sp)
-            if (i.typical.isNotEmpty() && i.typical != i.price) BasicText(i.typical, Modifier.padding(start = 6.dp), words(13.sp, Grey).copy(textDecoration = TextDecoration.LineThrough))
-        } else T("See options", 14.sp, Link)
+        OnCard(c, i.price) {
+            if (it.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically) {
+                Price(it, 22.sp, 12.sp)
+                if (i.typical.isNotEmpty() && i.typical != it) BasicText(i.typical, Modifier.padding(start = 6.dp), words(13.sp, Grey).copy(textDecoration = TextDecoration.LineThrough))
+            } else T("See options", 14.sp, Link)
+        }
         if (i.delivery.isNotEmpty()) T(i.delivery, 12.sp, Grey, lines = 3)
     }
 }
@@ -396,24 +426,24 @@ internal fun YouPage(s: Shop) {
         item("hello") {
             Row(Modifier.padding(horizontal = 14.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
                 Box(Modifier.size(34.dp).background(Hair, CircleShape), Alignment.Center) { Drawn(PERSON, 20.dp, Grey) }
-                T(if (s.signedIn == true) "Hello${if (s.hello.isEmpty()) "" else ", " + s.hello}" else if (s.signedIn == false) "Hello" else "One moment...", 17.sp, bold = true)
+                Soft(if (s.signedIn == true) "Hello${if (s.hello.isEmpty()) "" else ", " + s.hello}" else if (s.signedIn == false) "Hello" else "One moment...") { T(it, 17.sp, bold = true) }
             }
         }
         if (s.signedIn == false) item("sign in") {
-            Column(Modifier.appear().padding(horizontal = 14.dp), Arrangement.spacedBy(10.dp)) {
+            Column(move().padding(horizontal = 14.dp), Arrangement.spacedBy(10.dp)) {
                 YellowButton("Sign in") { s.signIn() }
                 T("This opens Amazon's own sign-in page. Use your password and code; a passkey may not work here. This app does not read or store your password.", 13.sp, Grey)
             }
         }
         item("round") {
-            LazyRow(contentPadding = PaddingValues(horizontal = 14.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            LazyRow(move(), contentPadding = PaddingValues(horizontal = 14.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                 items(listOf("Orders" to "/gp/css/order-history", "Account" to "/gp/css/homepage.html", "Lists" to "/hz/wishlist/ls", "Customer Service" to "/gp/help/customer/display.html")) { (n, u) -> Pill(n, false, false) { s.page(n, u) } }
             }
         }
-        item("orders") { Head("Your Orders") { s.orders() } }
-        item("again") { Head("Buy Again") { s.page("Buy Again", "/gp/buyagain") } }
+        item("orders") { Box(move()) { Head("Your Orders") { s.orders() } } }
+        item("again") { Box(move()) { Head("Buy Again") { s.page("Buy Again", "/gp/buyagain") } } }
         item("settings") {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(move(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Head("Account settings")
                 Links(s, listOf("Your addresses" to "/a/addresses", "Your payments" to "/cpe/yourpayments/wallet", "Browsing history" to "/gp/history", "Digital content library" to "/hz/mycd/digital-console/contentlist/booksAll", "Everything in your account" to "/gp/css/homepage.html"))
             }

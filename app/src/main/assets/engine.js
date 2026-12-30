@@ -19,7 +19,7 @@
     return out.replace(/\s+/g, ' ').trim();
   };
   const attr = (e, n) => (e && e.getAttribute(n)) || '';
-  const stars = s => (/([\d.]+) out of/.exec(s) || ['', ''])[1];
+  const stars = s => (/([0-5](?:\.\d)?) out of/.exec(s) || ['', ''])[1];
   const price = e => {
     if (!e) return '';
     const whole = text(one(e, '.a-price-whole')).replace(/\.$/, '');
@@ -106,6 +106,16 @@
     return { panel: rows, total: (/Show [\d,]+\+? results?/.exec([...document.querySelectorAll('[data-sf-rib30-dropdown-button-click]')].map(e => attr(e, 'data-sf-rib30-dropdown-button-click')).join(' ')) || [''])[0] };
   }
 
+  // The round colour spots on a card of the results: every one is a product of its own. Patterns are a small photo out of a strip.
+  function dots(card) {
+    const had = new Set();
+    return [...card.querySelectorAll('.s-color-swatch-inner-circle-fill')].map(c => {
+      const a = c.closest('a[href]'), style = attr(c, 'style'), strip = /url\(["']?[^"')]*\/images\/I\/([\w+-]+)\._SP\d+(?:%7C|\|)([^"')]+)_\.jpg/.exec(style), n = +(/--puis-cs-index:\s*(\d+)/.exec(style) || [0, 0])[1];
+      const pic = strip && n ? [strip[1] + '.jpg', ...strip[2].split(',')][n - 1] : '';
+      return { c: (/background-color:\s*([^;]+)/.exec(style) || ['', ''])[1].trim(), name: attr(a, 'aria-label'), asin: a ? asinOf(a.href) : '', photo: pic ? 'https://m.media-amazon.com/images/I/' + pic : '', on: !!c.closest('[data-csa-c-swatch-is-selected="true"]') };
+    }).filter(d => d.asin && !had.has(d.asin) && had.add(d.asin)).slice(0, 24);
+  }
+
   const seen = new Map(); // results do not change once complete, so each is read only once
   function search() {
     const items = [];
@@ -114,12 +124,20 @@
       if (!asin) continue;
       if (!seen.has(e)) {
         if (!e.nextElementSibling && !done()) break; // still arriving
-        const h = one(e, 'h2'), img = one(e, '[data-cy="image-container"] img');
+        const img = one(e, '[data-cy="image-container"] img'), bare = t => t.replace(/^Sponsored Ad - /, '').trim();
+        // Clothes have two headings, the brand and then the title; everything else has one.
+        const heads = [...e.querySelectorAll('[data-cy="title-recipe"] h2')].map(x => attr(x, 'aria-label') || text(x)).filter(Boolean), plain = heads.map(bare), alt = bare(attr(img, 'alt'));
+        let title = [...plain].sort((a, b) => b.length - a.length)[0] || bare(attr(one(e, 'h2'), 'aria-label') || text(one(e, 'h2')));
+        const link = text(one(e, '[data-cy="title-recipe"] a[href*="/dp/"]'));
+        const clothes = !one(e, '.mobile-list-view'); // Amazon shows those two in a row; only there a short heading may be just the brand
+        if (clothes && plain.length < 2 && title.length < 36) for (const t of [link, alt]) if (t.length > title.length + 8 && t.toLowerCase().includes(title.toLowerCase())) { title = t; break; }
+        const maker = clothes && plain[0] && plain[0] !== title && plain[0].length < 36 && !plain[0].includes(',') ? plain[0] : '', shown = one(e, '[data-csa-c-swatch-is-selected="true"]');
         const count = [...e.querySelectorAll('span[aria-label$=" ratings"]')][0];
         const bought = [...e.querySelectorAll('[data-cy="reviews-block"] span')].map(text)
           .filter(t => /bought in past month$/.test(t)).sort((a, b) => a.length - b.length)[0] || '';
         seen.set(e, {
-          asin, title: (attr(h, 'aria-label') || text(h)).replace(/^Sponsored Ad - /, ''), sponsored: /^Sponsored Ad/.test(attr(h, 'aria-label')),
+          asin, title, brand: maker, sponsored: heads.some(t => /^Sponsored Ad/.test(t)),
+          dots: dots(e), color: shown ? attr(shown.closest('a'), 'aria-label') : '',
           price: price(one(e, '[data-cy="price-recipe"] .a-price')), typical: text(one(e, '[data-cy="price-recipe"] .a-text-price[data-a-strike="true"] .a-offscreen')), rating: stars(text(one(e, '.a-icon-alt'))),
           reviews: attr(count, 'aria-label').replace(/ ratings$/, ''), bought, delivery: text(one(e, '[data-cy="delivery-block"]')),
           badge: text(one(e, '.a-badge-text')),
@@ -330,19 +348,55 @@
     })();
   };
 
+  // Who makes it. Usually the line over the title. Some clothes have none: then the store link in the brand's own part, any link that says "Visit the X
+  // Store" or "Brand: X", and last only the name out of the table of details. `how` goes into the log, the name does not.
+  function maker() {
+    const own = one(document, '#bylineInfo') || one(document, '[data-feature-name="bylineInfo"],#bylineInfo_feature_div'), href = own && (own.matches('a[href]') ? own : one(own, 'a[href]'));
+    const say = a => text(a) || attr(a, 'aria-label') || attr(one(a, 'img'), 'alt');
+    // Clothes and others: "Visit the Store, X" for screen readers, then the name, then "Visit the Store" once more.
+    const twice = own ? /^Visit the Store,?\s*(.+?)(?:\s+\1)?(?:\s+Visit the Store)?$/i.exec(text(own)) : null;
+    if (own && text(own)) return { brand: twice ? 'Visit the ' + twice[1] + ' Store' : text(own), brandUrl: href ? href.href : '', how: href ? 'line' : 'line without link' };
+    let name = text(one(document, '.po-brand > :last-child'));
+    if (!name) {
+      const cell = [...document.querySelectorAll('th,td,dt,span.a-text-bold')].find(x => /^\s*Brand( Name)?\s*:?\s*$/.test(x.textContent)), next = cell && ((cell.closest('th,td,dt,.a-column') || cell).nextElementSibling || cell.nextElementSibling);
+      if (next && text(next).length < 50) name = text(next);
+    }
+    const story = one(document, '[id^="aplusBrandStory"] a[href*="/stores/"]'), said = [...document.querySelectorAll('a[href*="/stores/"],a[href*="lbr_brands"]')].find(a => /^(Visit the .+ Store|Brand: .+)$/i.test(say(a)));
+    if (said) return { brand: say(said), brandUrl: said.href, how: 'link' };
+    if (story) return { brand: name ? 'Visit the ' + name + ' Store' : 'Visit the Store', brandUrl: story.href, how: 'brand story' };
+    return { brand: name ? 'Brand: ' + name : '', brandUrl: '', how: name ? 'name only' : 'none' };
+  }
+
+  // Things that are not out yet have a pre-order button in the place of Add to Cart, and that one buys at once: it is only ever shown, never pressed.
+  const early = () => [...document.querySelectorAll('input[type="submit"],button,.a-button')].find(b => /pre-?order/i.test([b.id, attr(b, 'name'), attr(b, 'class'), attr(b, 'value'), attr(b, 'aria-label'), text(b).slice(0, 60)].join(' ')));
+
+  // Amazon itself does not sell it, other sellers do: "1 option from $18.90" or "See All Buying Options" stands in the place of Add to Cart.
+  const OFFERS = /^(?:(\d+ options? from)\s*(\D{0,4}[\d,.]+\d)|See all buying (?:options|choices))/i;
+  const others = () => [...document.querySelectorAll('.a-button-text,#buybox-see-all-buying-choices a')].find(b => OFFERS.test(text(b)));
+  const offers = () => { const b = others(), m = b && OFFERS.exec(text(b)); return !m ? '' : m[1] ? m[1] + ' ' + m[2] : 'See all buying options'; };
+
+  function buying() {
+    if (one(document, '#add-to-cart-button')) return { canAdd: true, early: !!done() && !!early() && !!early().closest('form#addToCart') && /pre-?order/i.test(attr(one(document, '#add-to-cart-button'), 'value')) };
+    const when = text(one(document, '#availability'));
+    return {
+      canAdd: false, offers: done() ? offers() : '', early: done() && (/pre-?order|will be released/i.test(when) || !!early()), gone: /unavailable|out of stock/i.test(when),
+      hooks: done() ? [...new Set([...document.querySelectorAll('#buybox input[type="submit"],#buybox button,form#addToCart input[type="submit"],form#addToCart button,[id*="buybox" i] .a-button')].map(b => (b.id || attr(b, 'name') || b.classList[1] || '').replace(/\d+/g, '#')).filter(n => /^[\w.:#-]{3,50}$/.test(n)))].slice(0, 24) : [], // names of buttons, for the log
+    };
+  }
+
   function product() {
     const p = one(document, '#corePriceDisplay_mobile_feature_div') || one(document, '#apex_mobile_feature_div') || one(document, '#corePrice_feature_div');
     const rev = one(document, '[href="#averageCustomerReviewsAnchor"]');
     const form = one(document, 'form#addToCart');
     const asin = (/\/(?:dp|d|product)\/([A-Z0-9]{10})/.exec(location.pathname) || ['', ''])[1];
     return {
-      asin, title: text(one(document, '#title')) || text(one(document, '#productTitle')), brand: text(one(document, '#bylineInfo')), brandUrl: (one(document, 'a#bylineInfo[href]') || {}).href || '',
+      asin, title: text(one(document, '#title')) || text(one(document, '#productTitle')), ...maker(),
       price: price(one(p, '.a-price:not(.a-text-price)')) || attr(one(form, 'input[name$="[displayString]"]'), 'value'),
       typical: text(one(p, '.a-text-price[data-a-strike="true"] span[aria-hidden]')), savings: text(one(p, '.savingsPercentage')),
       rating: stars(text(one(rev, '.a-icon-alt'))), reviews: attr(one(rev, '[aria-label$=" Reviews"]'), 'aria-label').replace(/ Reviews$/, ''),
       availability: text(one(document, '#availability')), delivery: text(one(document, '#deliveryBlockMessage')), photos: photos(),
       choices: choices(), badge: /Amazon's Choice/.test(text(one(document, '#acBadge_feature_div'))) ? "Amazon's Choice" : '', ...under(),
-      canAdd: !!one(document, '#add-to-cart-button'), top: !!form && (done() || !!form.nextElementSibling || !!(form.parentElement && form.parentElement.nextElementSibling)),
+      ...buying(), top: !!form && (done() || !!form.nextElementSibling || !!(form.parentElement && form.parentElement.nextElementSibling)),
     };
   }
 
@@ -385,19 +439,32 @@
 
   const MONEY = /^(?:[A-Z]{3}|US\$|\$|€|£)\s?[\d.,]+$/;
   const LABEL = /^(Best Seller|Overall Pick|Amazon's Choice|Limited time deal|New Release|Purchased .{3,14})$/;
+  // Every colour of a product with its own number stands in the page as data; the card itself only has spots without numbers.
+  let paints = new Map(), paintsAt = -1;
+  function colours() {
+    if (paintsAt === document.scripts.length) return;
+    paintsAt = document.scripts.length;
+    const key = '"colorSwatches":{';
+    for (const s of document.scripts) for (let t = s.textContent, at = t.indexOf(key); at >= 0; at = t.indexOf(key, at + 1)) {
+      const list = ((cutJson(t, at + key.length - 1) || {}).colorSwatchEntries || []).filter(x => x && x.asin && x.hex).map(x => ({ c: x.hex, name: x.colorName || '', asin: x.asin }));
+      for (const x of list) if (!paints.has(x.asin)) paints.set(x.asin, list);
+    }
+  }
   // One product with all that its card says.
   function cell(e) {
     const links = [...e.querySelectorAll('a[href*="/dp/"]')], a = links[0], img = [...e.querySelectorAll('img')].find(i => /\/images\/I\//.test(attr(i, 'src') || attr(i, 'data-src')));
     if (!a || !img) return null;
     const all = text(e), bits = [...e.querySelectorAll('span,div,p')].filter(x => x.children.length < 6).map(text).filter(t => t && t.length < 90), short = re => bits.filter(t => re.test(t)).sort((x, y) => x.length - y.length)[0] || '';
     const money = [...e.querySelectorAll('[data-testid]')].find(x => MONEY.test(attr(x, 'data-testid')));
+    const own = asinOf(a.href), known = paints.get(own);
     const said = [...e.querySelectorAll('[class*="line-clamp"]')].map(text).find(Boolean), long = links.map(l => attr(l, 'title')).find(Boolean) || attr(e, 'title');
     return {
-      asin: asinOf(a.href), title: long || said || attr(img, 'alt').replace(/^Image of /, '') || text(one(e, '[data-testid$="title"]')),
+      asin: own, title: long || said || attr(img, 'alt').replace(/^Image of /, '') || text(one(e, '[data-testid$="title"]')),
       price: money ? text(money) : price(one(e, '.a-price')) || text(one(e, '[class*="p13n-sc-price"]')), off: (/(?:^|\s)(-\d{1,2}%)/.exec(all) || ['', ''])[1],
       rating: stars(all), reviews: (/([\d.,]+[KM]?) customer reviews/.exec(all) || ['', ''])[1] || attr(one(e, '[aria-label$=" ratings"]'), 'aria-label').replace(/ ratings$/, ''),
       bought: short(/^[\d.,]+K?\+? bought in past month$/), delivery: short(/^(FREE delivery|Get it |Delivery |Arrives )/), badge: text(one(e, '.zg-bdg-text')) || short(LABEL),
-      color: short(/^Color:\s*\S/).replace(/^Color:\s*/, ''), dots: [...e.querySelectorAll('[data-testid="swatches-container"] > *')].map(d => (/background-color:\s*([^;]+)/.exec(attr(d, 'style')) || ['', ''])[1].trim()).filter(Boolean).slice(0, 12),
+      color: short(/^Color:\s*\S/).replace(/^Color:\s*/, '') || ((known || []).find(d => d.asin === own) || {}).name || '',
+      dots: known ? known.slice(0, 24) : [...e.querySelectorAll('[data-testid="swatches-container"] > *')].map(d => ({ c: (/background-color:\s*([^;]+)/.exec(attr(d, 'style')) || ['', ''])[1].trim(), name: '', asin: '' })).filter(d => d.c).slice(0, 12),
       add: /^add to cart$/i.test(text(one(e, '[data-testid="add-to-cart"]'))), photo: cut(attr(img, 'src').startsWith('http') ? attr(img, 'src') : attr(img, 'data-src'), '400,400'),
     };
   }
@@ -430,6 +497,7 @@
     const now = performance.now();
     if (shelfSeen && shelfReady === document.readyState && now - shelfAt < 500) { setTimeout(soon, 550); return shelfSeen; }
     shelfAt = now; shelfReady = document.readyState;
+    colours();
     const parts = [], add = p => { if ((p.items || p.spots).length) parts.push({ title: '', url: '', items: [], spots: [], ...p }); }, menu = pages();
     if (/^\/stores\//.test(location.pathname)) {
       const row = (l, w) => add({ kind: 'row', title: above(l), items: cells(l.querySelectorAll(':scope > li')) });
@@ -571,6 +639,11 @@
   window.fastScan = scan;
   // The person pressed one of our buttons: press the same one in the page. Returns what was pressed, or '' if it is not there.
   window.fastDo = function (what, id) {
+    if (what === 'show') { // only brings the button into view, the person presses it
+      const b = early() || others() || one(document, '#buybox') || one(document, '#availability');
+      if (b) b.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      return b ? what : '';
+    }
     const row = id ? [...document.querySelectorAll('[data-asin][data-itemtype="active"]')].find(e => (attr(e, 'data-itemid') || attr(e, 'data-asin')) === id) : null;
     const b = what === 'add' ? one(document, '#add-to-cart-button')
       : what === 'more' ? one(row, 'button[data-a-selector="increment"]')

@@ -8,6 +8,7 @@ import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -171,8 +172,12 @@ fun Screens(s: Shop) {
                 Shown(page !is Page.Web && page != Page.Typing && page != Page.Lens && !s.panelOpen && !(page is Page.Detail && s.barAway)) { BottomBar(s) }
                 Spacer(Modifier.fillMaxWidth().background(Color.White).navigationBarsPadding())
             }
+            s.quick?.let { key(it) { QuickLook(s, it) } }
+            s.album?.let { if (albumFits()) key(it) { AlbumSheet(s, it) } }
             s.zoom?.let { key(it) { Viewer(s, it) } }
-            s.film?.let { key(it) { Player(it) { s.film = null } } }
+            val film = remember { arrayOfNulls<Film>(1) } // stays while the player slides away
+            s.film?.let { film[0] = it }
+            Shown(s.film != null, Modifier.fillMaxSize(), slideInVertically(glide(320)) { it }, slideOutVertically(tween(260)) { it }) { film[0]?.let { key(it) { Player(it) { s.film = null } } } }
         }
     }
 }
@@ -328,7 +333,7 @@ internal fun Choices(c: Choice, chosen: String, choose: (String) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row {
             T("${c.name.replaceFirstChar { it.uppercase() }}: ", 14.sp)
-            T(c.options.find { it.asin == chosen }?.label ?: c.now, 14.sp, bold = true)
+            Soft(c.options.find { it.asin == chosen }?.label ?: c.now) { T(it, 14.sp, bold = true) }
         }
         if (c.options.size > 1) LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(c.options) { o ->
@@ -362,24 +367,27 @@ private fun InCart(s: Shop) {
     LazyColumn(Modifier.fillMaxSize(), list, contentPadding = PaddingValues(12.dp, 14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item("sum") {
             Column(Modifier.animateItem(glide(220), glide(280), glide(160)), Arrangement.spacedBy(10.dp)) {
-                if (c == null) {
-                    if (s.cartNote.isEmpty()) Column(Modifier.breathe(), Arrangement.spacedBy(12.dp)) {
-                        Box(Modifier.size(190.dp, 26.dp).background(Wait, RoundedCornerShape(4.dp)))
-                        Box(Modifier.fillMaxWidth().height(44.dp).background(Wait, CircleShape))
-                        repeat(2) { Box(Modifier.fillMaxWidth().height(136.dp).background(Wait, RoundedCornerShape(6.dp))) }
+                Soft(if (c != null && c.items.isNotEmpty()) "full" else if (c != null) "empty" else if (s.cartNote.isEmpty()) "waiting" else "", Modifier.fillMaxWidth()) { state ->
+                    when (state) {
+                        "waiting" -> Column(Modifier.breathe(), Arrangement.spacedBy(12.dp)) {
+                            Box(Modifier.size(190.dp, 26.dp).background(Wait, RoundedCornerShape(4.dp)))
+                            Box(Modifier.fillMaxWidth().height(44.dp).background(Wait, CircleShape))
+                            repeat(2) { Box(Modifier.fillMaxWidth().height(136.dp).background(Wait, RoundedCornerShape(6.dp))) }
+                        }
+                        "empty" -> T("Your cart is empty.", 20.sp, bold = true)
+                        "full" -> if (c != null) Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(verticalAlignment = Alignment.Bottom) {
+                                T("Subtotal ", 20.sp)
+                                Rolling(c.subtotal) { T(it, 20.sp, bold = true) }
+                            }
+                            val n = s.count ?: c.items.size
+                            YellowButton("Proceed to checkout ($n ${if (n == 1) "item" else "items"})", c.checkout && s.busy.isEmpty()) { s.checkout() }
+                        }
                     }
-                } else if (c.items.isEmpty()) {
-                    T("Your cart is empty.", 20.sp, bold = true, m = Modifier.appear())
-                } else Column(Modifier.appear(), Arrangement.spacedBy(10.dp)) {
-                    Row(verticalAlignment = Alignment.Bottom) {
-                        T("Subtotal ", 20.sp)
-                        Rolling(c.subtotal) { T(it, 20.sp, bold = true) }
-                    }
-                    val n = s.count ?: c.items.size
-                    YellowButton("Proceed to checkout ($n ${if (n == 1) "item" else "items"})", c.checkout && s.busy.isEmpty()) { s.checkout() }
                 }
-                if (s.cartNote.isNotEmpty()) Failed("CART FAILED", s.cartNote, { s.cartFallback() }) { s.loadCart() }
-                if (s.signedIn == false) WhiteButton("Sign in to see your own cart") { s.signIn() }
+                val why = lastOf(s.cartNote)
+                Shown(s.cartNote.isNotEmpty()) { Failed("CART FAILED", why, { s.cartFallback() }) { s.loadCart() } }
+                Shown(s.signedIn == false) { WhiteButton("Sign in to see your own cart") { s.signIn() } }
             }
         }
         items(c?.items ?: emptyList(), key = { it.id }) { i ->

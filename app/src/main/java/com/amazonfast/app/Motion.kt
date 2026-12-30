@@ -24,6 +24,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.IndicationNodeFactory
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -50,6 +51,23 @@ internal fun Shown(
     body: @Composable () -> Unit,
 ) {
     AnimatedVisibility(on, m, enter, exit) { body() }
+}
+
+/** One word, line or small part that changes: the old one fades out, the new one fades in, and the room for it glides to its new size. */
+@Composable
+internal fun <S> Soft(now: S, m: Modifier = Modifier, at: Alignment = Alignment.TopStart, body: @Composable (S) -> Unit) {
+    AnimatedContent(now, m, { (fadeIn(glide(220)) togetherWith fadeOut(tween(130))).using(SizeTransform(false) { _, _ -> glide(240) }) }, at, "soft") { body(it) }
+}
+
+/** For the entries of a list: glides to a new place, fades in when it comes and out when it goes. Scrolling does not set it off. */
+internal fun LazyItemScope.move() = Modifier.animateItem(glide(240), glide(260), tween(160))
+
+/** The last text that said something, so that a box still says it while it goes away. */
+@Composable
+internal fun lastOf(now: String): String {
+    val kept = remember { arrayOf(now) }
+    if (now.isNotEmpty()) kept[0] = now
+    return kept[0]
 }
 
 private fun String.number() = filter { it.isDigit() }.toLongOrNull() ?: 0

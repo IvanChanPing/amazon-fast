@@ -36,7 +36,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 // How filters look and move in Amazon's own app: five pictures and videos 7 and 8 of 2026-12-30.
-// A tap on a choice asks Amazon at once; the page stays open and fills itself again from the new answer.
+// A tap on a choice only marks it blue. "Show results" loads them all together; opened again, the chosen ones are still blue.
 
 private const val STAR = "M12 1.6L15.2 8.6L22.8 9.4L17.1 14.5L18.7 22L12 18.2L5.3 22L6.9 14.5L1.2 9.4L8.8 8.6Z"
 private const val TICK = "M3 12.5L9.5 19L21 4"
@@ -77,7 +77,7 @@ private fun Pick(o: Filter, on: Boolean, tap: () -> Unit) {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Picks(s: Shop, all: List<Filter>) = FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-    all.forEach { o -> Pick(o, o.on || (s.searching && s.picked == o.url)) { s.pick(o) } }
+    all.forEach { o -> key(o.url) { Pick(o, s.isOn(o)) { s.pick(o, all) } } }
 }
 
 /** One filter: white panel that unrolls downwards under the row of buttons, over the results, which stay where they are. */
@@ -92,9 +92,9 @@ internal fun DropPanel(s: Shop) {
             T(f.name, 15.5.sp, bold = true, m = Modifier.padding(bottom = 10.dp))
             Box(Modifier.heightIn(max = 330.dp).verticalScroll(rememberScrollState())) { Picks(s, f.options) }
             Row(Modifier.fillMaxWidth().padding(top = 14.dp), Arrangement.SpaceBetween) {
-                val chosen = f.options.firstOrNull { it.on }
-                Quiet("Clear", chosen != null) { chosen?.let { s.pick(it) } } // the address of a chosen one takes it away again
-                Quiet("Show results", chosen != null) { s.drop = "" }
+                val some = f.options.any { s.isOn(it) }
+                Quiet("Clear", some) { s.clear(f.options) }
+                Quiet("Show results", some || s.changed, if (!s.changed && some) s.total else "") { s.show() }
             }
         } } }
     }
@@ -102,10 +102,10 @@ internal fun DropPanel(s: Shop) {
 
 /** Grey and dead until something is chosen; then "Show results" is the yellow button and "Clear" a white one. */
 @Composable
-private fun Quiet(name: String, on: Boolean, tap: () -> Unit) {
+private fun Quiet(name: String, on: Boolean, say: String = "", tap: () -> Unit) {
     val ground by animateColorAsState(if (!on) Color(0xFFEFF1F1) else if (name == "Clear") Color.White else Gold, glide(200), label = "ground")
     Box(Modifier.height(34.dp).clickable(on, role = Role.Button, onClick = tap).background(ground, CircleShape).border(1.dp, if (on && name == "Clear") Color(0xFF888C8C) else Color.Transparent, CircleShape).padding(horizontal = 14.dp), Alignment.Center) {
-        T(name, 14.sp, if (on) Ink else Grey, lines = 1)
+        Soft(say.ifEmpty { name }, at = Alignment.Center) { T(it, 14.sp, if (on) Ink else Grey, lines = 1) }
     }
 }
 
@@ -123,19 +123,19 @@ internal fun FilterPage(s: Shop, m: Modifier) {
     var at by rememberSaveable { mutableStateOf("") }
     val row = rows.firstOrNull { it.name == at } ?: rows.firstOrNull()
     Box(m.fillMaxSize()) {
-        Shown(open, Modifier.fillMaxSize(), fadeIn(glide(120)), fadeOut(tween(270))) { Box(Modifier.fillMaxSize().background(Color(0x24000000)).pointerInput(Unit) { detectTapGestures { s.panelOpen = false } }) }
+        Shown(open, Modifier.fillMaxSize(), fadeIn(glide(120)), fadeOut(tween(270))) { Box(Modifier.fillMaxSize().background(Color(0x24000000)).pointerInput(Unit) { detectTapGestures { s.closeFilters() } }) }
         Column(Modifier.fillMaxSize()) {
             Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
                 Shown(open, Modifier.fillMaxSize(), slideInVertically(glide(300)) { it }, slideOutVertically(tween(270, easing = FastOutLinearInEasing)) { it }) {
                     Column(Modifier.fillMaxSize().background(Color.White)) {
                         Row(Modifier.fillMaxWidth().height(47.dp).padding(start = 12.dp, end = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                             T("Filters", 16.5.sp, bold = true, m = Modifier.weight(1f))
-                            Tap("Close", CROSS, 14.dp) { s.panelOpen = false }
+                            Tap("Close", CROSS, 14.dp) { s.closeFilters() }
                         }
                         Hairline()
                         Row(Modifier.fillMaxSize()) {
                             LazyColumn(Modifier.width(120.dp).fillMaxHeight().background(Color(0xFFF5F9FA))) {
-                                items(rows) { f -> Name(f.name, f === row, f.options.any { g -> g.options.any { it.on } }) { at = f.name } }
+                                items(rows) { f -> Name(f.name, f === row, s.isOn(f)) { at = f.name } }
                             }
                             if (row != null) key(row.name) {
                                 Column(Modifier.weight(1f).fillMaxHeight().appear().verticalScroll(rememberScrollState()).padding(start = 13.dp, end = 10.dp, top = 15.dp, bottom = 20.dp)) {
@@ -153,9 +153,10 @@ internal fun FilterPage(s: Shop, m: Modifier) {
             Shown(open, enter = fadeIn(glide(80)), exit = fadeOut(tween(110, 180))) { // stands until the page is down behind it
                 Column(Modifier.fillMaxWidth().background(Color.White).pointerInput(Unit) { detectTapGestures { } }) {
                     Hairline()
-                    Box(Modifier.fillMaxWidth().height(60.dp).padding(end = 12.dp), Alignment.CenterEnd) {
-                        Box(Modifier.widthIn(min = 177.dp).height(34.dp).clickable(role = Role.Button) { s.panelOpen = false }.background(Gold, CircleShape).padding(horizontal = 22.dp), Alignment.Center) {
-                            T(if (s.searching) "One moment..." else s.total.ifEmpty { "Show results" }, 14.sp, lines = 1)
+                    Box(Modifier.fillMaxWidth().height(60.dp).padding(horizontal = 12.dp), Alignment.CenterEnd) {
+                        Shown(rows.any { s.isOn(it) }, Modifier.align(Alignment.CenterStart), fadeIn(glide(180)), fadeOut(tween(160))) { Quiet("Clear", true, "Clear all") { s.clear(s.filters + rows) } }
+                        Box(Modifier.widthIn(min = 177.dp).height(34.dp).clickable(role = Role.Button) { s.show() }.background(Gold, CircleShape).padding(horizontal = 22.dp), Alignment.Center) {
+                            Soft(if (s.changed) "Show results" else s.total.ifEmpty { "Show results" }, at = Alignment.Center) { T(it, 14.sp, lines = 1) }
                         }
                     }
                 }
@@ -175,7 +176,7 @@ private fun Name(name: String, open: Boolean, some: Boolean, tap: () -> Unit) {
     Column(Modifier.fillMaxWidth().clickable(role = Role.Tab, onClick = tap).background(ground).drawBehind { drawRect(bar, Offset.Zero, Size(4.dp.toPx(), size.height)) }) {
         Row(Modifier.fillMaxWidth().height(52.dp).padding(start = 12.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             T(name, 13.5.sp, if (open) Link else Color(0xFF333A3D), open, 2, Modifier.weight(1f))
-            if (some) Box(Modifier.size(6.dp).background(Link, CircleShape))
+            Shown(some, enter = fadeIn(glide(180)), exit = fadeOut(tween(160))) { Box(Modifier.size(6.dp).background(Link, CircleShape)) }
         }
         Hairline()
     }

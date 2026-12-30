@@ -8,28 +8,31 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
@@ -38,7 +41,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
@@ -60,9 +63,6 @@ internal fun share(ctx: Context, name: String, url: String) {
     runCatching { ctx.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_SUBJECT, name).putExtra(Intent.EXTRA_TEXT, url), null)) }
         .onFailure { Diag.note("share: ${it.javaClass.simpleName}") }
 }
-
-/** For every entry of the page: glides to a new place, fades in when it comes and out when it goes. */
-private fun LazyItemScope.move() = Modifier.animateItem(glide(240), glide(260), tween(160))
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -92,6 +92,7 @@ internal fun StorePage(s: Shop, page: Page.Store) {
         }.distinctUntilChanged().collect { if (it > 0) s.shelfSeen(page.url, it / 10f) }
     }
 
+    Box(Modifier.fillMaxSize()) {
     LazyColumn(Modifier.fillMaxSize(), list, contentPadding = PaddingValues(bottom = 20.dp)) {
         if (you.isNotEmpty()) item("tabs") { Tabs(move(), page.url == you, { s.turn(root.ifEmpty { page.url }) }) { s.turn(you) } }
         item("hero") {
@@ -118,7 +119,8 @@ internal fun StorePage(s: Shop, page: Page.Store) {
                     }
                 }
                 "row" -> item("$key row") {
-                    val high = if (part.items.any { it.add }) 400.dp else if (part.items.any { it.dots.isNotEmpty() }) 340.dp else 312.dp
+                    fun room(high: Int, there: (Item) -> Boolean) = if (part.items.any(there)) high else 0
+                    val high = (270 + room(24) { it.color.isNotEmpty() } + room(37) { it.dots.isNotEmpty() } + room(20) { it.bought.isNotEmpty() } + room(38) { it.delivery.isNotEmpty() } + room(42) { it.add }).dp // one height for all cards of a row
                     LazyRow(move().padding(vertical = 5.dp), contentPadding = PaddingValues(horizontal = 10.5.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                         items(part.items, { it.asin }) { i -> Goods(s, i, "store${page.n} $n ${i.asin}", Modifier.width(156.dp).height(high), 147) }
                     }
@@ -154,6 +156,8 @@ internal fun StorePage(s: Shop, page: Page.Store) {
             }
         }
     }
+    Drawer(s, frame?.menu, page.url)
+    }
 }
 
 /** Halves go two by two into a line, everything else has a line of its own. */
@@ -181,7 +185,7 @@ private fun Tabs(m: Modifier, second: Boolean, home: () -> Unit, you: () -> Unit
     }
 }
 
-/** White bar that stays at the top: menu, search, and at the right share, or "Home" on any page but the first. Menu and search field unroll under it. */
+/** White bar that stays at the top: menu, search, and at the right share, or "Home" on any page but the first. The menu is the drawer, the search field unrolls under the bar. */
 @Composable
 private fun StoreBar(s: Shop, page: Page.Store, frame: Shelves?, first: Boolean, root: String) {
     val ctx = LocalContext.current
@@ -190,6 +194,7 @@ private fun StoreBar(s: Shop, page: Page.Store, frame: Shelves?, first: Boolean,
             if (frame?.menu != null && frame.menu.options.isNotEmpty()) Box(Modifier.appear()) {
                 Turning(s.storeMenu, "Menu", LINES) {
                     s.storeSearch = false
+                    s.storeAt = way(frame.menu, page.url)
                     s.storeMenu = !s.storeMenu
                 }
             }
@@ -209,14 +214,6 @@ private fun StoreBar(s: Shop, page: Page.Store, frame: Shelves?, first: Boolean,
             }
         }
         Shown(s.storeSearch) { Within(s, frame?.brand ?: "") }
-        Shown(s.storeMenu) {
-            Column(Modifier.fillMaxWidth().heightIn(max = 420.dp).verticalScroll(rememberScrollState()).padding(bottom = 8.dp)) {
-                frame?.menu?.let { m ->
-                    if (page.url.contains("/stores/")) Entry(m.name, 0, first) { s.turn(m.url) }
-                    m.options.forEach { Branch(s, it, page.url, 0) }
-                }
-            }
-        }
     }
 }
 
@@ -226,24 +223,62 @@ private fun Turning(open: Boolean, name: String, icon: String, tap: () -> Unit) 
     AnimatedContent(open, transitionSpec = { fadeIn(glide(200)) togetherWith fadeOut(tween(120)) }, label = name) { on -> Tap(if (on) "Close" else name, if (on) CROSS else icon, if (on) 17.dp else 21.dp, tap = tap) }
 }
 
-/** One page in the menu and, after a tap on its arrow, the pages under it. */
+/** The branches above this page, so that the menu opens where the person is. */
+private fun way(m: Filter, url: String): List<Filter> {
+    for (f in m.options) {
+        if (samePage(f.url, url)) return if (f.options.isEmpty()) emptyList() else listOf(f)
+        val deeper = way(f, url)
+        if (deeper.isNotEmpty() || f.options.any { samePage(it.url, url) }) return listOf(f) + deeper
+    }
+    return emptyList()
+}
+
+/**
+ * The menu of a store, as in Amazon's app (picture of 2026-12-30, 2:47): a white drawer, 288 wide, that slides in from the left over the page,
+ * which goes dark. Grey head with "Categories" and a cross; high rows with thin lines; the open page is bold with a teal bar at its left edge; an
+ * arrow at the right = more pages under it, which slide in from the right.
+ */
 @Composable
-private fun Branch(s: Shop, f: Filter, here: String, deep: Int) {
-    var open by remember { mutableStateOf(f.options.any { samePage(it.url, here) }) }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.weight(1f)) { Entry(f.name, deep, samePage(f.url, here)) { s.turn(f.url) } }
-        if (f.options.isNotEmpty()) {
-            val turn by animateFloatAsState(if (open) -180f else 0f, glide(260), label = "arrow")
-            Box(Modifier.size(52.dp, 44.dp).clickable(role = Role.Button) { open = !open }, Alignment.Center) { Drawn(DOWN, 15.dp, Grey, 2.6f, m = Modifier.graphicsLayer { rotationZ = turn }) }
+private fun Drawer(s: Shop, menu: Filter?, here: String) {
+    val kept = remember { arrayOf(menu) } // stays filled while it slides away
+    if (menu != null) kept[0] = menu
+    Shown(s.storeMenu, Modifier.fillMaxSize(), fadeIn(glide(240)), fadeOut(tween(240))) {
+        Box(Modifier.fillMaxSize().background(Color(0x99000000)).pointerInput(Unit) { detectTapGestures { s.storeMenu = false } })
+    }
+    Shown(s.storeMenu, Modifier.fillMaxHeight(), slideInHorizontally(glide(300)) { -it }, slideOutHorizontally(tween(240)) { -it }) {
+        val m = kept[0]
+        if (m != null) Column(Modifier.width(288.dp).fillMaxHeight().background(Color.White).pointerInput(Unit) { detectTapGestures { } }) {
+            Row(Modifier.fillMaxWidth().height(59.dp).background(Color(0xFFEFF1F1)).padding(start = 5.dp, end = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                Shown(s.storeAt.isNotEmpty(), enter = fadeIn(glide(200)) + expandHorizontally(glide(200)), exit = fadeOut(tween(140)) + shrinkHorizontally(glide(200))) { Tap("Back", BACK, 19.dp) { s.storeAt = s.storeAt.dropLast(1) } }
+                Soft(s.storeAt.lastOrNull()?.name ?: if (here.contains("/stores/")) "Categories" else m.name, Modifier.weight(1f).padding(start = 12.dp)) { T(it, 16.sp, Color(0xFF0B3B40), lines = 1) }
+                Tap("Close", CROSS, 15.dp) { s.storeMenu = false }
+            }
+            AnimatedContent(
+                s.storeAt, Modifier.weight(1f).fillMaxWidth().clipToBounds(),
+                transitionSpec = {
+                    val to = if (targetState.size >= initialState.size) 1 else -1
+                    slideInHorizontally(glide(280)) { it * to } + fadeIn(glide(240)) togetherWith slideOutHorizontally(glide(280)) { -it * to } + fadeOut(tween(200))
+                }, label = "pages",
+            ) { at ->
+                val top = at.lastOrNull() ?: m
+                LazyColumn(Modifier.fillMaxSize()) {
+                    if (at.isNotEmpty() || here.contains("/stores/")) item { Entry(top.name, samePage(top.url, here), false) { s.turn(top.url) } }
+                    items(top.options) { f -> Entry(f.name, samePage(f.url, here), f.options.isNotEmpty()) { if (f.options.isEmpty()) s.turn(f.url) else s.storeAt = at + f } }
+                }
+            }
         }
     }
-    if (f.options.isNotEmpty()) Shown(open) { Column { f.options.forEach { Branch(s, it, here, deep + 1) } } }
 }
 
 @Composable
-private fun Entry(name: String, deep: Int, here: Boolean, tap: () -> Unit) {
-    val color by animateColorAsState(if (here) Link else Ink, glide(200), label = "page name")
-    Box(Modifier.fillMaxWidth().height(44.dp).clickable(role = Role.Button, onClick = tap).padding(start = (17 + 18 * deep).dp, end = 8.dp), Alignment.CenterStart) { T(name, 15.5.sp, color, here, 1) }
+private fun Entry(name: String, here: Boolean, more: Boolean, tap: () -> Unit) {
+    Column(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = tap)) {
+        Row(Modifier.fillMaxWidth().height(60.dp).drawBehind { if (here) drawRect(Teal, size = Size(6.dp.toPx(), size.height)) }.padding(start = 17.dp, end = 15.dp), verticalAlignment = Alignment.CenterVertically) {
+            T(name, 16.sp, bold = here, lines = 2, m = Modifier.weight(1f))
+            if (more) Drawn(RIGHT, 15.dp, Grey, 2.6f)
+        }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(Hair))
+    }
 }
 
 /** Search field of a store: only this brand's things, shown in our normal results. */
@@ -300,41 +335,42 @@ private fun Label(name: String, m: Modifier) {
     T(name, 12.5.sp, Color.White, lines = 1, m = m.padding(4.dp).background(ground, RoundedCornerShape(4.dp)).padding(horizontal = 6.dp, vertical = 2.dp))
 }
 
+/** 6,652 as 6.6K: the narrow cards have no room for more, and Amazon's app writes it so too. */
+private fun brief(n: String): String {
+    val all = n.replace(",", "").toIntOrNull() ?: return n
+    return if (all < 1000) n else if (all < 100_000) "${all / 100 / 10.0}K".replace(".0K", "K") else "${all / 1000}K"
+}
+
 /** Product card of a store: photo on grey, colour with its dots, title, stars, price, delivery, Add to cart. */
 @Composable
 private fun Goods(s: Shop, i: Item, fly: String, m: Modifier, high: Int) {
     val shape = RoundedCornerShape(4.dp)
-    Column(m.clickable { s.open(i.asin, i, fly) }.clip(shape).border(1.dp, Hair, shape)) {
+    val c = painted(s, i)
+    val now = c.item
+    val open = { s.open(now.asin, now, fly) }
+    Column(m.clickable(onClick = open).clip(shape).border(1.dp, Hair, shape)) {
         Box(Modifier.fillMaxWidth().height(high.dp).background(Pale), Alignment.Center) {
-            Ahead(i.photo)
-            Photo(i.photo, Modifier.fillMaxSize().padding(8.dp).flies(fly))
-            Label(i.badge, Modifier.align(Alignment.TopStart))
+            Ahead(now.photo)
+            CardPhoto(now.photo, Modifier.fillMaxSize().padding(8.dp).flies(fly))
+            Label(now.badge, Modifier.align(Alignment.TopStart))
+            Eye(s, now, Modifier.align(Alignment.BottomStart))
         }
         Column(Modifier.padding(8.dp), Arrangement.spacedBy(3.dp)) {
-            if (i.color.isNotEmpty()) Row {
-                T("Color: ", 14.sp, Grey)
-                T(i.color, 14.sp, bold = true, lines = 1)
-            }
-            if (i.dots.isNotEmpty()) Row(Modifier.padding(vertical = 3.dp), Arrangement.spacedBy(9.dp)) {
-                i.dots.take(5).forEach { d -> css(d)?.let { Box(Modifier.size(18.dp).background(it, CircleShape).border(1.dp, Color(0xFF6F7373), CircleShape)) } }
-            }
-            T(i.title, 14.sp, lines = 2)
-            if (i.rating.isNotEmpty()) Stars(i.rating, if (i.reviews.isEmpty()) "" else "(${i.reviews})")
+            Colours(c, open)
+            OnCard(c, now.title) { T(it, 14.sp, lines = 2) }
+            if (i.rating.isNotEmpty()) Stars(i.rating, if (i.reviews.isEmpty()) "" else "(${brief(i.reviews)})")
             if (i.bought.isNotEmpty()) T(i.bought, 12.sp, Grey, lines = 1)
-            if (i.price.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically) {
-                if (i.off.isNotEmpty()) T(i.off + " ", 19.sp, Red)
-                Price(i.price, 21.sp, 12.sp)
-            } else T("See options", 14.sp, Link)
-            if (i.delivery.isNotEmpty()) T(i.delivery, 12.5.sp, lines = 2)
-            if (i.add) IntoCart(s, i, Modifier.fillMaxWidth().padding(top = 5.dp))
+            OnCard(c, now.price) {
+                if (it.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (now.off.isNotEmpty()) T(now.off + " ", 19.sp, Red)
+                    Price(it, 21.sp, 12.sp)
+                } else T("See options", 14.sp, Link)
+            }
+            if (now.delivery.isNotEmpty()) T(now.delivery, 12.5.sp, lines = 2)
+            if (i.add) IntoCart(s, now, Modifier.fillMaxWidth().padding(top = 5.dp))
         }
     }
 }
-
-/** A colour as a web page writes it: #B6B0C1 or rgb(182, 176, 193). */
-private fun css(c: String): Color? = runCatching {
-    if (c.startsWith("#")) Color(android.graphics.Color.parseColor(c)) else Regex("\\d+").findAll(c).map { it.value.toInt() }.toList().let { Color(it[0], it[1], it[2]) }
-}.getOrNull()
 
 /** One product over the full width, as under "You recently viewed": photo at the left, all it says at the right. */
 @Composable
@@ -345,6 +381,7 @@ private fun Wide(s: Shop, i: Item, fly: String) {
             Ahead(i.photo)
             Photo(i.photo, Modifier.size(140.dp, 180.dp).flies(fly))
             Label(i.badge, Modifier.align(Alignment.TopStart))
+            Eye(s, i, Modifier.align(Alignment.BottomStart))
         }
         Column(Modifier.weight(1f).padding(10.dp, 14.dp), Arrangement.spacedBy(5.dp)) {
             T(i.title, 15.sp, lines = 3)

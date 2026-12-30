@@ -93,7 +93,7 @@ internal fun MenuPage(s: Shop) {
         }
         item("browse") { Box(Modifier.padding(top = 16.dp, bottom = 5.dp)) { Head("Browse by category") } }
         items(SHELVES + live, { it.name }) { c ->
-            Column(Modifier.padding(bottom = 9.dp)) {
+            Column(move().padding(bottom = 9.dp)) {
                 Category(c, open == c.name) { if (c.goes.isEmpty()) s.page(c.name, c.url) else open = if (open == c.name) "" else c.name }
                 Shown(open == c.name) {
                     Column(Modifier.padding(top = 14.dp)) {
@@ -108,7 +108,7 @@ internal fun MenuPage(s: Shop) {
             }
         }
         if (s.menuNote.isNotEmpty()) item("note") {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp).clickable(role = Role.Button) { s.askMenu() }.background(Red, RoundedCornerShape(8.dp)).padding(14.dp)) { T(s.menuNote + " Tap to try again.", 15.sp, Color.White, true) }
+            Row(move().fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp).clickable(role = Role.Button) { s.askMenu() }.background(Red, RoundedCornerShape(8.dp)).padding(14.dp)) { T(lastOf(s.menuNote) + " Tap to try again.", 15.sp, Color.White, true) }
         }
     }
 }

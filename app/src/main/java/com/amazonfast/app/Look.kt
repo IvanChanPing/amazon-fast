@@ -205,15 +205,15 @@ internal fun TopBar(s: Shop) {
         ) {
             Drawn(SEARCH, 20.dp)
             Box(Modifier.weight(1f).padding(horizontal = 11.dp)) {
-                if (typing) Field(s) else T(words.ifEmpty { "Search Amazon" }, 17.sp, if (words.isEmpty()) Grey else Ink, lines = 1)
+                Soft(typing, Modifier.fillMaxWidth()) { on -> if (on) Field(s) else Soft(words) { T(it.ifEmpty { "Search Amazon" }, 17.sp, if (it.isEmpty()) Grey else Ink, lines = 1) } }
             }
-            if (typing && s.typed.isNotEmpty()) Tap("Clear", CROSS, 14.dp) { s.typing("") } else {
+            Soft(typing && s.typed.isNotEmpty(), at = Alignment.CenterEnd) { full -> if (full) Tap("Clear", CROSS, 14.dp) { s.typing("") } else Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(40.dp, 44.dp).clickable(role = Role.Button) { s.openLens() }.semantics { contentDescription = "Search with a photo or barcode" }, Alignment.Center) {
                     Drawn(CAMERA, 23.dp)
                     Drawn(SPARK, 23.dp, fill = true)
                 }
                 Microphone { s.search(it) }
-            }
+            } }
         }
     }
 }

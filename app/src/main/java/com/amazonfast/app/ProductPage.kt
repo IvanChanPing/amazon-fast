@@ -113,12 +113,15 @@ internal fun Detail(s: Shop, page: Page.Detail) {
                 Column {
                     Row(Modifier.fillMaxWidth().heightIn(min = 34.dp), verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.weight(1f)) {
-                            if (p != null && p.brand.isNotEmpty()) T(p.brand, 14.sp, if (p.brandUrl.isEmpty()) Grey else Link, lines = 1, m = Modifier.appear().then(if (p.brandUrl.isEmpty()) Modifier else Modifier.clickable(role = Role.Button) { s.brand(p) }).padding(vertical = 7.dp))
+                            val maker = if (p == null) "" else p.brand.ifEmpty { from?.brand?.ifEmpty { null }?.let { "Brand: $it" } ?: "" }
+                            Soft(maker) { if (it.isNotEmpty()) T(it, 14.sp, Link, lines = 1, m = Modifier.clickable(role = Role.Button) { s.brand(it, p?.brandUrl ?: "") }.padding(vertical = 7.dp)) }
                         }
                         Stars(from?.rating?.ifEmpty { null } ?: p?.rating ?: "", from?.reviews?.ifEmpty { null } ?: p?.reviews ?: "", Link)
                         Tap("Share", SHARE, 18.dp, 34.dp, Grey) { share(ctx, from?.title ?: p?.title ?: "", "https://www.amazon.com/dp/${page.asin}") }
                     }
-                    T(from?.title ?: p?.title ?: "Loading...", 15.sp, m = Modifier.padding(top = 6.dp))
+                    val whole = p?.title ?: ""
+                    val short = from?.title ?: ""
+                    Soft(if (short.isEmpty() || (whole.length > short.length && whole.contains(short, true))) whole.ifEmpty { "Loading..." } else short, Modifier.padding(top = 6.dp)) { T(it, 15.sp) } // a list may know only a part of the title
                     if (p != null && p.badge.isNotEmpty()) T(p.badge, 12.sp, Color.White, m = Modifier.appear().padding(top = 6.dp).background(Color(0xFF232F3E), RoundedCornerShape(3.dp)).padding(horizontal = 6.dp, vertical = 2.dp))
                 }
             }
@@ -135,11 +138,13 @@ internal fun Detail(s: Shop, page: Page.Detail) {
                         }
                     }
                     Row(Modifier.fillMaxWidth().padding(top = 8.dp).height(16.dp), Arrangement.Center, Alignment.CenterVertically) { // dots; their place is kept free from the start
-                        if (photos.size > 1) repeat(photos.size) {
-                            val on = it == pager.currentPage
-                            val wide by animateDpAsState(if (on) 18.dp else 8.dp, glide(220), label = "dot")
-                            val color by animateColorAsState(if (on) Teal else Edge, glide(220), label = "dot colour")
-                            Box(Modifier.padding(horizontal = 4.dp).size(wide, 8.dp).background(color, CircleShape))
+                        if (photos.size > 1) Row(Modifier.appear()) {
+                            repeat(photos.size) {
+                                val on = it == pager.currentPage
+                                val wide by animateDpAsState(if (on) 18.dp else 8.dp, glide(220), label = "dot")
+                                val color by animateColorAsState(if (on) Teal else Edge, glide(220), label = "dot colour")
+                                Box(Modifier.padding(horizontal = 4.dp).size(wide, 8.dp).background(color, CircleShape))
+                            }
                         }
                     }
                 }
@@ -149,13 +154,13 @@ internal fun Detail(s: Shop, page: Page.Detail) {
                 Column(Modifier.graphicsLayer { alpha = clear }, Arrangement.spacedBy(8.dp)) {
                     Row(Modifier.heightIn(min = 54.dp), verticalAlignment = Alignment.CenterVertically) {
                         if (p != null && p.savings.isNotEmpty()) T(p.savings, 26.sp, Red, m = Modifier.padding(end = 12.dp).appear())
-                        Price(p?.price?.ifEmpty { null } ?: from?.price ?: "", 34.sp, 15.sp)
+                        Soft(p?.price?.ifEmpty { null } ?: from?.price ?: "") { Price(it, 34.sp, 15.sp) }
                         if (p != null && p.typical.isNotEmpty()) T("Typical price: ${p.typical}", 13.sp, Grey, m = Modifier.padding(start = 12.dp).appear())
                     }
                     val delivery = p?.delivery?.ifEmpty { null } ?: from?.delivery ?: ""
-                    if (delivery.isNotEmpty()) T(delivery, 14.sp)
+                    if (delivery.isNotEmpty()) Soft(delivery, Modifier.appear()) { T(it, 14.sp) }
                     if (p != null) Column(Modifier.appear(), Arrangement.spacedBy(10.dp)) {
-                        if (p.availability.isNotEmpty()) T(p.availability, 18.sp, if (p.availability.startsWith("In Stock")) Green else Red)
+                        if (p.availability.isNotEmpty()) Soft(p.availability) { T(it, 18.sp, if (it.startsWith("In Stock")) Green else Red) }
                         p.choices.forEach { c -> Choices(c, page.asin) { s.choose(it) } }
                     }
                 }
@@ -180,7 +185,7 @@ internal fun Detail(s: Shop, page: Page.Detail) {
             if (films.isNotEmpty()) item("films") { Films(films) { s.film = it } }
             if (rows.isNotEmpty()) {
                 item("explore") { Heading("Explore") }
-                itemsIndexed(rows, { n, _ -> "row $n" }) { n, r -> OtherProducts(r, "row ${page.n} $n") { i, fly -> s.open(i.asin, i, fly) } }
+                itemsIndexed(rows, { n, _ -> "row $n" }) { n, r -> OtherProducts(s, r, "row ${page.n} $n") { i, fly -> s.open(i.asin, i, fly) } }
             }
             if (said != null) {
                 item("reviews") { Heading("Customer reviews") }
@@ -193,7 +198,7 @@ internal fun Detail(s: Shop, page: Page.Detail) {
                 }
             }
             if (p?.done != true && s.productNote.isEmpty()) item("waiting") { // where the parts below will stand
-                Column(Modifier.breathe().padding(top = 14.dp), Arrangement.spacedBy(12.dp)) {
+                Column(move().breathe().padding(top = 14.dp), Arrangement.spacedBy(12.dp)) {
                     listOf(.55f to 24.dp, 1f to 14.dp, .9f to 14.dp, .7f to 14.dp, 1f to 120.dp).forEach { (w, h) -> Box(Modifier.fillMaxWidth(w).height(h).background(Wait, RoundedCornerShape(4.dp))) }
                 }
             }
@@ -237,13 +242,18 @@ private fun firstBlocks(all: List<Block>): Int {
     return all.size
 }
 
-/** The yellow Add to Cart button, or the red box if something failed. Stands under the price, and at the bottom once that one is out of sight. */
+/**
+ * The yellow Add to Cart button, or what stands in its place: "Pre-order now" for things that are not out yet, a grey box if Amazon does not have it, a
+ * pale button if a size is wanted first, and the red box only if something failed. Under the price, at the bottom once that one is out of sight, and in
+ * the quick look.
+ */
 @Composable
-private fun Buy(s: Shop, asin: String, p: Product?) {
+internal fun Buy(s: Shop, asin: String, p: Product?) {
+    val open = p?.choices?.firstOrNull { c -> c.options.size > 1 && c.now.isEmpty() && c.options.none { it.on } }?.name ?: ""
     val kind = when {
         s.busy == asin -> "button"
         s.productNote.isNotEmpty() -> "failed"
-        p != null && p.done && !p.canAdd -> "none"
+        p != null && p.done && !p.canAdd -> if (p.early) "early" else if (p.offers.isNotEmpty()) "offers" else if (p.gone) "gone" else if (open.isNotEmpty()) "choose" else "none"
         s.added == asin -> "added"
         else -> "button"
     }
@@ -252,8 +262,22 @@ private fun Buy(s: Shop, asin: String, p: Product?) {
         transitionSpec = { (fadeIn(glide(220)) togetherWith fadeOut(glide(140))).using(SizeTransform(false) { _, _ -> glide(260) }) }, label = "buy",
     ) { k ->
         when (k) {
-            "failed" -> Failed("PRODUCT FAILED", s.productNote, { s.productFallback() }) { s.again(asin) }
-            "none" -> Failed("NO ADD TO CART", "Amazon's page has no Add to Cart button for this one. It may want a size or colour first.", { s.productFallback() }) { s.again(asin) }
+            "failed" -> Failed("PRODUCT FAILED", lastOf(s.productNote), { s.productFallback(asin) }) { s.again(asin) }
+            "early" -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                YellowButton("Pre-order now") { s.preorder(asin) }
+                T("Opens Amazon's own page, where you place the order.", 12.5f.sp, Grey, m = Modifier.fillMaxWidth(), center = true)
+            }
+            "offers" -> Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(6.dp)) {
+                WhiteButton(lastOf(p?.offers ?: "")) { s.offers(asin) }
+                T("Sold by other sellers. Opens Amazon's own page with their prices.", 12.5f.sp, Grey, m = Modifier.fillMaxWidth(), center = true)
+            }
+            "gone" -> Column(Modifier.fillMaxWidth().background(Color(0xFFF0F2F2), RoundedCornerShape(8.dp)).padding(14.dp), Arrangement.spacedBy(6.dp)) {
+                T("Not available right now", 16.sp, bold = true)
+                T("Another size or color may be.", 13.5f.sp, Grey)
+                T("Look again", 14.sp, Link, m = Modifier.clickable(role = Role.Button) { s.again(asin) }.padding(vertical = 5.dp))
+            }
+            "choose" -> YellowButton("Choose a ${lastOf(open).lowercase()} first", false) { }
+            "none" -> Failed("NO ADD TO CART", "Amazon's page has no Add to Cart button for this one.", { s.productFallback(asin) }) { s.again(asin) }
             "added" -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 T("Added to cart", 15.sp, Green, true, m = Modifier.fillMaxWidth(), center = true)
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -263,7 +287,7 @@ private fun Buy(s: Shop, asin: String, p: Product?) {
             }
             else -> {
                 val adding = s.busy == asin
-                YellowButton(if (adding) "Adding..." else if (p == null || !p.canAdd) "Loading..." else "Add to Cart", !adding && p?.canAdd == true) { s.add(asin) }
+                YellowButton(if (adding) "Adding..." else if (p == null || !p.canAdd) "Loading..." else if (p.early) "Pre-order: Add to Cart" else "Add to Cart", !adding && p?.canAdd == true) { s.add(asin) }
             }
         }
     }
@@ -361,7 +385,7 @@ private fun Films(all: List<Film>, play: (Film) -> Unit) {
 
 /** One row of other products to swipe through: photo, title, stars, price. "Sponsored" stays written where Amazon writes it. */
 @Composable
-private fun OtherProducts(r: Others, name: String, tap: (Item, String) -> Unit) {
+private fun OtherProducts(s: Shop, r: Others, name: String, tap: (Item, String) -> Unit) {
     Column(Modifier.appear().padding(top = 6.dp), Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             T(r.title, 17.sp, bold = true, m = Modifier.weight(1f, false))
@@ -374,6 +398,7 @@ private fun OtherProducts(r: Others, name: String, tap: (Item, String) -> Unit) 
                     Box(Modifier.size(150.dp).background(Pale, RoundedCornerShape(6.dp)).padding(6.dp)) {
                         Ahead(i.photo)
                         Photo(i.photo, Modifier.fillMaxSize().flies(fly))
+                        Eye(s, i, Modifier.align(Alignment.BottomStart).offset((-6).dp, 6.dp))
                     }
                     T(i.title, 13.sp, Link, lines = 3)
                     Stars(i.rating, "")
