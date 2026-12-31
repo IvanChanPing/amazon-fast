@@ -7,6 +7,7 @@ import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -25,6 +26,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
@@ -37,6 +39,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -44,7 +47,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -110,6 +115,7 @@ internal fun tabOf(p: Page) = when (p) {
 fun Screens(s: Shop) {
     val keep = rememberSaveableStateHolder()
     val page = s.top
+    LaunchedEffect(page, s.quick?.open, s.market?.open) { s.looking() }
     CompositionLocalProvider(LocalIndication provides Press) {
         Box(Modifier.fillMaxSize().background(Color.White)) {
             Column(Modifier.fillMaxSize()) {
@@ -170,8 +176,10 @@ fun Screens(s: Shop) {
                 Shown(page !is Page.Web && page != Page.Typing && page != Page.Lens && !s.panelOpen && !(page is Page.Detail && s.barAway)) { BottomBar(s) }
                 Spacer(Modifier.fillMaxWidth().background(Color.White).navigationBarsPadding())
             }
+            PlaceWindow(s)
             s.quick?.let { key(it) { QuickLook(s, it) } }
             s.market?.let { key(it) { SellerSheet(s, it) } }
+            s.info?.let { key(it) { InfoPanel(s, it) } }
             s.album?.let { if (albumFits()) key(it) { AlbumSheet(s, it) } }
             s.zoom?.let { key(it) { Viewer(it) { s.zoom = null } } }
             val film = remember { arrayOfNulls<Film>(1) } // stays while the player slides away
@@ -331,34 +339,66 @@ internal fun Smooth(name: String, l: LazyListState) {
     }
 }
 
-/** One row of colours or sizes; the chosen one has a blue frame, at once when tapped. */
+/** As wide as the screen, in a page that keeps 14 dp free on both sides. */
+internal fun Modifier.bleed() = layout { m, c ->
+    val side = 14.dp.roundToPx()
+    val wide = c.maxWidth + 2 * side
+    val p = m.measure(c.copy(minWidth = wide, maxWidth = wide))
+    layout(c.maxWidth, p.height) { p.place(-side, 0) }
+}
+
+/**
+ * One row of colours or sizes, as in Amazon's app (pictures of 2026-12-31): "Color: Grey", at the right "Size guide" if there is one. Colours are white cards
+ * with the photo on top, a line, the name in bold, price, old price struck out, red "Limited time", prime sign with the day; Amazon puts the chosen one first. Sizes are
+ * boxes. The chosen one has a thick blue frame, at once when tapped. `side` = room at both ends of the row, when it runs to the edges of the screen.
+ */
 @Composable
-internal fun Choices(c: Choice, chosen: String, choose: (String) -> Unit) {
+internal fun Choices(c: Choice, chosen: String, side: Dp = 0.dp, guide: (() -> Unit)? = null, choose: (String) -> Unit) {
     val here = c.options.any { it.asin == chosen }
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row {
-            T("${c.name.replaceFirstChar { it.uppercase() }}: ", 14.sp)
-            Soft(c.options.find { it.asin == chosen }?.label ?: c.now) { T(it, 14.sp, bold = true) }
+    fun mine(o: Option) = if (here) o.asin == chosen else o.on
+    val cards = c.options.any { it.photo.isNotEmpty() }
+    val row = rememberLazyListState(if (cards) 0 else (c.options.indexOfFirst(::mine) - 2).coerceAtLeast(0))
+    val first = c.options.firstOrNull()?.asin ?: ""
+    val before = remember { arrayOf(first) }
+    LaunchedEffect(first) { // another colour is loaded: Amazon puts it first, so the row goes back to its start
+        if (cards && first != before[0]) row.glideTo(0, 0)
+        before[0] = first
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = side), verticalAlignment = Alignment.CenterVertically) {
+            T("${c.name.replaceFirstChar { it.uppercase() }}: ", 16.sp)
+            Soft(c.options.find { it.asin == chosen }?.label ?: c.now, Modifier.weight(1f)) { T(it, 16.sp, bold = true, lines = 1) }
+            if (guide != null) T("Size guide", 16.sp, Link, m = Modifier.appear().clickable(role = Role.Button, onClick = guide).padding(vertical = 4.dp))
         }
-        if (c.options.size > 1) LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (c.options.size > 1) LazyRow(state = row, contentPadding = PaddingValues(horizontal = side), horizontalArrangement = Arrangement.spacedBy(if (cards) 12.dp else 10.dp)) {
             items(c.options) { o ->
-                val on = if (here) o.asin == chosen else o.on
-                val shape = RoundedCornerShape(8.dp)
-                val wide by animateDpAsState(if (on) 2.dp else 1.dp, glide(200), label = "frame")
-                val color by animateColorAsState(if (on) Link else Edge, glide(200), label = "frame colour")
-                Box(
-                    Modifier.clickable(!on) { choose(o.asin) }.clip(shape).border(wide, color, shape).semantics { contentDescription = o.label }.padding(10.dp),
-                    Alignment.Center,
-                ) {
-                    if (o.photo.isNotEmpty()) Column(Modifier.width(76.dp), Arrangement.spacedBy(4.dp)) {
-                        Photo(o.photo, Modifier.size(76.dp))
-                        T(o.label, 12.sp, lines = 1)
-                    } else Column {
-                        T(o.label, 14.sp, bold = o.note.isNotEmpty(), lines = 1)
-                        if (o.note.isNotEmpty()) T(o.note, 12.sp, Grey, lines = 2, m = Modifier.widthIn(max = 110.dp))
-                    }
+                val on = mine(o)
+                val shape = RoundedCornerShape(if (cards) 12.dp else 8.dp)
+                val wide by animateDpAsState(if (on) 3.dp else 1.dp, glide(200), label = "frame")
+                val color by animateColorAsState(if (on) Link else Color(0xFF888C8C), glide(200), label = "frame colour")
+                val ground by animateColorAsState(if (on && !cards) Color(0xFFEDF8FF) else Color.White, glide(200), label = "ground")
+                val box = Modifier.clickable(!on, role = Role.RadioButton) { choose(o.asin) }.clip(shape).background(ground).border(wide, color, shape).semantics { contentDescription = o.label }
+                if (cards) Swatch(o, c.options, box) else Column(box.heightIn(min = 52.dp).widthIn(min = 50.dp).padding(12.dp, 6.dp), Arrangement.Center, Alignment.CenterHorizontally) {
+                    T(o.label, 16.sp, bold = on, lines = 1)
+                    val money = o.price.ifEmpty { o.note }
+                    if (money.isNotEmpty()) T(money, 12.sp, Grey, lines = 2, m = Modifier.widthIn(max = 110.dp))
                 }
             }
         }
+    }
+}
+
+/** The card of one colour. Every line that one card has keeps its place on all of them, so that the cards are equally high. */
+@Composable
+private fun Swatch(o: Option, all: List<Option>, m: Modifier) = Column(m.width(106.dp).animateContentSize(glide(220))) {
+    Photo(o.photo, Modifier.fillMaxWidth().height(112.dp).padding(4.dp))
+    Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFF888C8C)))
+    Column(Modifier.padding(10.dp, 8.dp), Arrangement.spacedBy(2.dp)) {
+        T(o.label, 13.sp, bold = true, lines = 1)
+        if (all.any { it.price.isNotEmpty() || it.note.isNotEmpty() }) T(o.price.ifEmpty { o.note }.ifEmpty { " " }, 13.sp, lines = 1)
+        if (all.any { it.was.isNotEmpty() }) BasicText(o.was.ifEmpty { " " }, style = words(13.sp, Grey).copy(textDecoration = TextDecoration.LineThrough), maxLines = 1)
+        if (all.any { it.deal.isNotEmpty() }) T(o.deal.ifEmpty { " " }, 12.sp, Color.White, lines = 1, m = Modifier.background(if (o.deal.isEmpty()) Color.Transparent else Red, RoundedCornerShape(4.dp)).padding(5.dp, 2.dp))
+        if (all.any { it.prime }) Box(Modifier.heightIn(min = 20.dp)) { if (o.prime) Prime(size = 14.sp) }
+        if (all.any { it.day.isNotEmpty() }) T(o.day.ifEmpty { " " }, 13.sp, bold = true, lines = 1)
     }
 }

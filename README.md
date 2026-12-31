@@ -17,6 +17,7 @@ checking out happen on Amazon's own page inside the app.
 - The home page with its big pictures, films and offers; "Shop all" pages open as a list with filters
 - Cart: tick what you want to buy, select or deselect all, change quantities, save for later, send as a gift, go to checkout
 - Lists, Buy Again and Keep shopping for, one tap from the cart
+- Choose the ZIP code to deliver to, without signing in
 - Everything moves: photos fly from the list into the product page, panels roll open and closed
 
 ## Privacy

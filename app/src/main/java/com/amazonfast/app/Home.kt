@@ -5,6 +5,8 @@ import android.graphics.SurfaceTexture
 import android.media.MediaPlayer
 import android.view.Surface
 import android.view.TextureView
+import android.animation.ValueAnimator
+import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -27,10 +29,12 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.offset
@@ -39,7 +43,13 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
+import coil3.SingletonImageLoader
+import coil3.request.ImageRequest
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import kotlin.concurrent.thread
 
 // The parts of the home page. Amazon changes that page every day, so nothing here knows a section by its name: engine.js says what is in a section
 // (words, pictures and their shape, a film, a countdown), and that alone decides which of these parts draws it. See `Section` at the end.
@@ -53,15 +63,56 @@ private const val ROUNDS = 60 // the row of big pictures goes round; this is how
 /** Which big picture stands at this place of the row that goes round. */
 internal fun List<Card>.round(at: Int) = if (isEmpty()) null else this[at % size]
 
-/** Tall pictures with words on them, 245 wide. They go round and change by themselves every 5 seconds, not while a finger is on them. */
+/** Amazon's curve for the way to the next big picture. */
+private val Swing = Easing { if (it < .5f) 4 * it * it * it else 1 - (2 - 2 * it).let { r -> r * r * r } / 2 }
+
+/**
+ * Tall pictures with words on them, 245 wide. They follow the rules of Amazon's own page (its scripts "rotation-orchestrator" and "single-video-card"):
+ * the next one after 4 s, one time round and back to the first, then they stay; a finger on them ends it for good; a running film is waited for, see
+ * [Run.holds]. After the last one the row runs back through all of them to the first. The films are fetched at the start. Nothing moves by itself while the row is mostly out of sight (`seen`), or on a phone whose animations are switched off.
+ */
 @Composable
-internal fun BigRow(s: Shop, big: List<Card>, row: LazyListState, now: Card?) {
+internal fun BigRow(s: Shop, big: List<Card>, row: LazyListState, now: Card?, seen: Boolean, half: Boolean) {
+    val calm = remember { !ValueAnimator.areAnimatorsEnabled() }
+    val front by rememberUpdatedState(now)
+    val ctx = LocalContext.current
+    val size = with(LocalDensity.current) { IntSize(245.dp.roundToPx(), 330.dp.roundToPx()) }
     val held by row.interactionSource.collectIsDraggedAsState()
-    LaunchedEffect(held, big.size) {
-        while (!held && big.size > 1) {
-            delay(5000)
+    LaunchedEffect(held) { if (held) s.rowOver = true }
+    var back by remember { mutableStateOf(false) } // on the way back to the first one: no film starts in passing
+    val films = remember(big) { big.map { it.film }.filter { it.isNotEmpty() }.distinct() }
+    LaunchedEffect(films) {
+        if (!calm) withContext(Dispatchers.IO) {
+            for (url in films) {
+                ensureActive()
+                val clip = Clip(ctx, url)
+                val ok = clip.ahead()
+                if (clip.fetched > 0 || !ok) Diag.note("home film: ${clip.fetched / 1024} KB fetched beforehand${if (ok) "" else ", FAILED"}")
+            }
+        }
+    }
+    LaunchedEffect(s.rowOver, big.size, seen) {
+        var rest = 4300L
+        while (!s.rowOver && big.size > 2 && seen && !calm) {
+            delay(rest)
+            rest = 4000 // from here on without the 0.3 s of the way
             withFrameNanos { } // waits here while the app is not on the screen
-            if (s.top == Page.Home && !row.isScrollInProgress) row.turn()
+            while (front?.film?.let { s.runs[it] }?.holds() == true) delay(100)
+            for (n in 1..2) { // the next two must be there, so that no empty one comes in
+                val url = big.round(row.firstVisibleItemIndex + n)?.photo ?: ""
+                if (url.isNotEmpty()) SingletonImageLoader.get(ctx).execute(ImageRequest.Builder(ctx).data(url).memoryCacheKey(url).size(size.width, size.height).build())
+            }
+            if (s.top != Page.Home || row.isScrollInProgress) continue
+            if (row.firstVisibleItemIndex % big.size < big.size - 1) row.turn() else {
+                back = true
+                try {
+                    row.first(big.size - 1)
+                } finally {
+                    back = false
+                }
+                s.rowOver = true
+                Diag.note("home: big pictures went round once")
+            }
         }
     }
     var still by remember { mutableStateOf(false) } // the person stopped the films
@@ -69,7 +120,10 @@ internal fun BigRow(s: Shop, big: List<Card>, row: LazyListState, now: Card?) {
         // The round is part of the key: when Amazon sends more pictures, the one in front stays where it is.
         items(if (big.size > 1) big.size * ROUNDS else big.size, { "${if (big.size > 1) it / big.size else 3} ${big[it % big.size].key}" }) { i ->
             val c = big[i % big.size]
-            BigPicture(c, c == now && s.top == Page.Home, still, { still = !still }) { url, name -> s.follow(url, name) }
+            BigPicture(c, s.runs.getOrPut(c.film) { Run() }, c == now && s.top == Page.Home && half && !calm && !back, still, { still = it }) { url, name ->
+                s.rowOver = true
+                s.follow(url, name)
+            }
         }
     }
 }
@@ -78,14 +132,26 @@ internal fun BigRow(s: Shop, big: List<Card>, row: LazyListState, now: Card?) {
 @Composable
 private fun Title(s: String, size: TextUnit, color: Color, lines: Int) = BasicText(s, style = words(size, color, true).copy(lineHeight = size * 1.12f), maxLines = lines, overflow = TextOverflow.Ellipsis)
 
-/** One picture further, in 0.65 s. */
+/** One picture further. */
 private suspend fun LazyListState.turn() {
     val next = layoutInfo.visibleItemsInfo.firstOrNull { it.offset > 4 } ?: return
     scroll {
         var gone = 0f
-        animate(0f, next.offset.toFloat(), animationSpec = tween(650, easing = Ease)) { v, _ -> gone += scrollBy(v - gone) }
+        animate(0f, next.offset.toFloat(), animationSpec = tween(300, easing = Swing)) { v, _ -> gone += scrollBy(v - gone) }
     }
     scrollToItem(next.index)
+}
+
+/** Back over `many` pictures, in the same time as one step forward. */
+private suspend fun LazyListState.first(many: Int) {
+    val at = layoutInfo.visibleItemsInfo.firstOrNull { it.index == firstVisibleItemIndex } ?: return
+    val to = at.index - many
+    val way = many * (at.size + layoutInfo.mainAxisItemSpacing) + firstVisibleItemScrollOffset
+    scroll {
+        var gone = 0f
+        animate(0f, -way.toFloat(), animationSpec = tween(300, easing = Swing)) { v, _ -> gone += scrollBy(v - gone) }
+    }
+    scrollToItem(to)
 }
 
 /**
@@ -93,7 +159,7 @@ private suspend fun LazyListState.turn() {
  * white tiles, a small sign such as "Join Prime" with the small print under it.
  */
 @Composable
-private fun BigPicture(c: Card, front: Boolean, still: Boolean, stop: () -> Unit, go: (String, String) -> Unit) {
+private fun BigPicture(c: Card, run: Run, front: Boolean, still: Boolean, stop: (Boolean) -> Unit, go: (String, String) -> Unit) {
     val ctx = LocalContext.current
     var wide by remember(c.photo) { mutableStateOf(false) } // a small lying picture, a logo for example: shown whole on its own colour, never blown up
     val ground by produceState(Pale, c.face) { tintOf(ctx, c.face)?.let { value = it } }
@@ -101,7 +167,8 @@ private fun BigPicture(c: Card, front: Boolean, still: Boolean, stop: () -> Unit
     val top = c.items.isNotEmpty() && c.film.isNotEmpty() // the products fill the bottom, so the round button goes up
     Box(Modifier.size(245.dp, 330.dp).clickable { go(c.url, c.title) }.clip(RoundedCornerShape(14.dp)).background(if (wide || c.photo.isEmpty()) ground else Pale)) {
         if (c.photo.isNotEmpty()) Photo(c.photo, if (wide) Modifier.align(Alignment.Center).fillMaxWidth().padding(16.dp) else Modifier.fillMaxSize(), scale = if (wide) ContentScale.Fit else ContentScale.Crop, at = if (wide) Alignment.Center else Alignment.TopCenter) { wide = it > 1.15f } // the free room for the words is at its top
-        if (c.film.isNotEmpty() && front && !still) Moving(c.film)
+        if (c.end.isNotEmpty() && (run.half || run.over)) Photo(c.end, Modifier.fillMaxSize(), scale = ContentScale.Crop) // stays when the film has ended
+        if (c.film.isNotEmpty() && front && !still && !run.over) Moving(c.film, run = run, loops = c.loops)
         Column(Modifier.padding(start = 14.dp, top = 12.dp, end = if (top) 44.dp else 14.dp)) {
             if (c.sub.isNotEmpty()) T(c.sub, 15.sp, color, lines = 1)
             Title(c.title, if (c.items.isEmpty()) 26.sp else 23.sp, color, if (c.items.isEmpty()) 3 else 2)
@@ -119,25 +186,63 @@ private fun BigPicture(c: Card, front: Boolean, still: Boolean, stop: () -> Unit
             if (c.note.isNotEmpty() && c.items.isEmpty()) T(c.note, 11.sp, color, lines = 2, m = Modifier.padding(end = 44.dp))
             if (c.ad) T("Sponsored", 11.sp, color)
         }
+        val rests = still || run.over
         if (c.film.isNotEmpty()) Box(
-            Modifier.align(if (top) Alignment.TopEnd else Alignment.BottomEnd).padding(10.dp).size(if (top) 28.dp else 34.dp).clickable(role = Role.Button, onClick = stop).semantics { contentDescription = if (still) "Play" else "Pause" }.background(Ink, CircleShape),
+            Modifier.align(if (top) Alignment.TopEnd else Alignment.BottomEnd).padding(10.dp).size(if (top) 28.dp else 34.dp).clickable(role = Role.Button) {
+                if (run.over) run.again(c.loops)
+                stop(!rests)
+            }.semantics { contentDescription = if (rests) "Play" else "Pause" }.background(Ink, CircleShape),
             Alignment.Center,
-        ) { Drawn(if (still) PLAY else PAUSE, if (top) 15.dp else 18.dp, Color.White, 2.6f, still) }
+        ) { Drawn(if (rests) PLAY else PAUSE, if (top) 15.dp else 18.dp, Color.White, 2.6f, rests) }
     }
 }
 
 /** A silent film that fills its place and starts again at the end, with the phone's own player. Until it runs, the still picture under it is seen. */
 @Composable
-internal fun Moving(url: String, name: String = "home film", pause: Boolean = false, sound: Boolean = false) {
+internal fun Moving(url: String, name: String = "home film", pause: Boolean = false, sound: Boolean = false, run: Run? = null, loops: Int = 0) {
     val seen by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     if (!seen.isAtLeast(Lifecycle.State.RESUMED)) return // nothing runs behind another app
     val player = remember(url) { MediaPlayer() }
-    DisposableEffect(url) { onDispose { player.release() } }
+    val ctx = LocalContext.current
+    val clip = remember(url) { Clip(ctx, url) }
+    DisposableEffect(url) {
+        onDispose {
+            run?.rests()
+            player.setOnErrorListener(null)
+            player.setOnCompletionListener(null)
+            player.setOnInfoListener(null)
+            thread(name = "clip end") { // not on the drawing thread: the player waits for its last piece of film
+                clip.close()
+                runCatching { player.release() }
+                Diag.note("$name: ${clip.fetched / 1024} KB fetched")
+            }
+        }
+    }
     var runs by remember(url) { mutableStateOf(false) }
     LaunchedEffect(runs, pause, sound) {
         if (runs) runCatching {
             player.setVolume(if (sound) 1f else 0f, if (sound) 1f else 0f)
             if (pause) player.pause() else player.start()
+        }
+    }
+    if (run != null) LaunchedEffect(runs) { // counts the rounds; the last one is not joined to another
+        if (runs) runCatching {
+            if (loops > 0) run.starts()
+            val all = player.duration
+            var last = player.currentPosition
+            while (true) {
+                val at = player.currentPosition
+                if (at < last - all / 2) {
+                    run.rounds++
+                    run.rests()
+                    Diag.note("$name: round ${run.rounds} of $loops")
+                }
+                if (loops > 0 && run.rounds >= loops - 1 && player.isLooping) player.isLooping = false
+                if (at > all / 2) run.half = true
+                run.at = at
+                last = at
+                delay(200)
+            }
         }
     }
     AndroidView(
@@ -149,9 +254,17 @@ internal fun Moving(url: String, name: String = "home film", pause: Boolean = fa
                         runCatching {
                             player.setSurface(Surface(t))
                             player.setVolume(0f, 0f)
-                            player.isLooping = true
+                            player.isLooping = run == null || loops == 0 || run.rounds < loops - 1
+                            if (run != null) player.setOnCompletionListener {
+                                run.rests()
+                                run.over = true
+                                Diag.note("$name: over after $loops rounds")
+                            }
                             player.setOnVideoSizeChangedListener { _, vw, vh -> if (vw > 0 && vh > 0) setTransform(filling(width.toFloat(), height.toFloat(), vw.toFloat(), vh.toFloat())) }
-                            player.setOnPreparedListener { it.start() }
+                            player.setOnPreparedListener {
+                                if (run != null && run.at > 0) it.seekTo(run.at)
+                                it.start()
+                            }
                             player.setOnInfoListener { _, what, _ -> (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START).also { if (it && !runs) {
                                 runs = true
                                 Diag.note("$name: plays")
@@ -160,8 +273,12 @@ internal fun Moving(url: String, name: String = "home film", pause: Boolean = fa
                                 Diag.note("$name: failed $what $extra") // the still picture stays
                                 true
                             }
-                            player.setDataSource(url)
-                            player.prepareAsync()
+                            thread(name = "clip start") {
+                                runCatching {
+                                    player.setDataSource(clip)
+                                    player.prepareAsync()
+                                }.onFailure { Diag.note("$name: ${it.javaClass.simpleName}") }
+                            }
                         }.onFailure { Diag.note("$name: ${it.javaClass.simpleName}") }
                     }
 

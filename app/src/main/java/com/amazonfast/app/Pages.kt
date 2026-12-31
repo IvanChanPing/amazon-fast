@@ -92,7 +92,8 @@ internal fun Shops(s: Shop) {
         fun path(u: String) = u.substringAfter("amazon.com").substringBefore("?").trimEnd('/')
         s.shops.filter { l -> SHOPS.none { path(it.second) == path(l.url) } }.map { Triple(it.name, it.url, 0xFF37475A) }
     }
-    LazyRow(Modifier.fillMaxWidth(), contentPadding = PaddingValues(10.dp, 8.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+    val veil = animateFloatAsState(if (s.homeAway) .87f else 0f, glide(170), label = "veil under the shop buttons")
+    LazyRow(Modifier.fillMaxWidth().drawBehind { if (veil.value > 0f) drawRect(Color.White, alpha = veil.value) }, contentPadding = PaddingValues(10.dp, 8.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
         items(SHOPS + more) { (name, url, color) ->
             Box(Modifier.height(34.dp).clickable(role = Role.Button) { s.follow(url, name) }.shadow(3.dp, RoundedCornerShape(9.dp)).background(Color(color)).padding(horizontal = 12.dp), Alignment.Center) { T(name, 15.sp, Color.White, true, 1) }
         }
@@ -124,6 +125,13 @@ internal fun HomePage(s: Shop) {
     LaunchedEffect(face) { if (face.isNotEmpty()) tintOf(ctx, face)?.let { s.tint = it } }
     val down by remember { derivedStateOf { (list.firstVisibleItemIndex > 0 || list.firstVisibleItemScrollOffset > 12) && !list.lastScrolledBackward } }
     LaunchedEffect(down) { s.homeDown = down }
+    val edge = with(LocalDensity.current) { 50.dp.toPx() }
+    val away by remember { derivedStateOf { list.firstVisibleItemIndex > 0 || list.firstVisibleItemScrollOffset > edge } }
+    LaunchedEffect(away) { s.homeAway = away }
+    val under = with(LocalDensity.current) { barHigh().toPx() }
+    fun part() = list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == "big" }?.let { (minOf(it.offset + it.size, list.layoutInfo.viewportEndOffset) - maxOf(it.offset.toFloat(), under)) / it.size } ?: 0f
+    val most by remember(under) { derivedStateOf { part() > .6f } } // so much of the big pictures must be seen for them to change by themselves
+    val enough by remember(under) { derivedStateOf { part() >= .5f } } // and so much for a film to run
     val end by remember { derivedStateOf { list.layoutInfo.let { at -> if ((at.visibleItemsInfo.lastOrNull()?.index ?: 0) >= at.totalItemsCount - 3) at.totalItemsCount else 0 } } } // near the end: how many there are, so that it asks again when more have come
     LaunchedEffect(end, small.size) { if (end > 0 && small.isNotEmpty()) s.homeSeen() }
     val far by remember(big, row) { derivedStateOf { big.isNotEmpty() && (row.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) % big.size >= big.size - 2 } }
@@ -131,7 +139,7 @@ internal fun HomePage(s: Shop) {
     LazyColumn(Modifier.fillMaxSize(), list, contentPadding = PaddingValues(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
         item("top") { Box(Modifier.fillMaxWidth().height(barHigh() + 50.dp).homeTop(s)) } // bar and shop buttons float over it
         if (s.homeNote.isNotEmpty()) item("failed") { Box(move().padding(horizontal = 14.dp)) { Failed("HOME FAILED", s.homeNote, { s.homeFallback() }) { s.reloadHome() } } }
-        if (big.isNotEmpty()) item("big") { BigRow(s, big, row, now) }
+        if (big.isNotEmpty()) item("big") { BigRow(s, big, row, now, most, enough) }
         if (cards != null && s.signedIn == false) item("sign in") {
             Column(move().padding(horizontal = 14.dp), Arrangement.spacedBy(10.dp)) {
                 T("Sign in for the best experience", 21.sp, bold = true)

@@ -45,9 +45,19 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun QuickLook(s: Shop, q: Quick) = Sheet(q.open, { q.open = false }, { if (s.quick === q) s.quick = null }) { Glance(s, q) }
 
-/** A white sheet from below over the darkened page, 88 % high, with a small grey bar to pull it by and a cross. `shut` = it is to close, `gone` = it has. */
+/** What Amazon says behind the small (i) of a price or behind "Shorter shipping distance": white panel at the bottom, as high as its words, with a white cross above it. */
 @Composable
-internal fun Sheet(open: Boolean, shut: () -> Unit, gone: () -> Unit, body: @Composable ColumnScope.() -> Unit) {
+internal fun InfoPanel(s: Shop, i: Info) = Sheet(i.open, { i.open = false }, { if (s.info === i) s.info = null }, true) {
+    if (i.title.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (i.leaf) Drawn(LEAF, 24.dp, Green)
+        T(i.title, 20.sp, bold = true)
+    }
+    T(i.text, 16.sp)
+}
+
+/** A white sheet from below over the darkened page, 88 % high, with a small grey bar to pull it by and a cross; `low` = only as high as what is in it. `shut` = it is to close, `gone` = it has. */
+@Composable
+internal fun Sheet(open: Boolean, shut: () -> Unit, gone: () -> Unit, low: Boolean = false, body: @Composable ColumnScope.() -> Unit) {
     val up by rememberUpdatedState(open)
     val close by rememberUpdatedState(shut)
     val t = remember { Animatable(1f) } // 1 = below the screen, 0 = up
@@ -90,14 +100,19 @@ internal fun Sheet(open: Boolean, shut: () -> Unit, gone: () -> Unit, body: @Com
     Box(Modifier.fillMaxSize()) {
         Box(Modifier.fillMaxSize().drawBehind { drawRect(Color.Black, alpha = .6f * (1f - t.value)) }.pointerInput(Unit) { detectTapGestures { close() } })
         Column(
-            Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(.88f).onSizeChanged { high[0] = it.height.coerceAtLeast(1) }.graphicsLayer { translationY = t.value * size.height }
-                .nestedScroll(pull).clip(RoundedCornerShape(14.dp, 14.dp)).background(Color.White).pointerInput(Unit) { detectTapGestures { } },
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth().then(if (low) Modifier else Modifier.fillMaxHeight(.88f)).onSizeChanged { high[0] = it.height.coerceAtLeast(1) }.graphicsLayer { translationY = t.value * size.height }
+                .nestedScroll(pull).then(if (low) Modifier else Modifier.clip(RoundedCornerShape(14.dp, 14.dp)).background(Color.White)).pointerInput(Unit) { detectTapGestures { } },
         ) {
-            Box(Modifier.fillMaxWidth().height(44.dp).draggable(rememberDraggableState { move(it) }, Orientation.Vertical, onDragStopped = { release(it) })) {
-                Box(Modifier.align(Alignment.TopCenter).padding(top = 8.dp).size(36.dp, 4.dp).background(Edge, CircleShape))
-                Box(Modifier.align(Alignment.CenterEnd)) { Tap("Close", CROSS, 15.dp) { close() } }
+            if (low) {
+                Box(Modifier.align(Alignment.End).padding(end = 6.dp)) { Tap("Close", CROSS, 22.dp, 52.dp, Color.White) { close() } }
+                Column(Modifier.fillMaxWidth().background(Color.White).navigationBarsPadding().heightIn(max = 460.dp).verticalScroll(rememberScrollState()).padding(18.dp, 20.dp), Arrangement.spacedBy(16.dp), content = body)
+            } else {
+                Box(Modifier.fillMaxWidth().height(44.dp).draggable(rememberDraggableState { move(it) }, Orientation.Vertical, onDragStopped = { release(it) })) {
+                    Box(Modifier.align(Alignment.TopCenter).padding(top = 8.dp).size(36.dp, 4.dp).background(Edge, CircleShape))
+                    Box(Modifier.align(Alignment.CenterEnd)) { Tap("Close", CROSS, 15.dp) { close() } }
+                }
+                body()
             }
-            body()
         }
     }
 }

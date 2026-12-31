@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.8.10 - 2026-12-31
+- The size table opens at the size Amazon recommends.
+- The part about the brand is always called "About the Brand".
+
+## 0.8.9 - 2026-12-31
+- Product page in the order of Amazon's app: photo over the whole width, colours, sizes, then price, delivery and the buttons.
+- Every colour is a card with its price, the old price struck out, "Limited time" and the prime day; the chosen one comes first.
+- Bigger boxes for sizes, "Size guide" beside them opens the size table further down (inches or centimeters).
+- "Limited time deal", "List Price" or "Typical price" struck out, and an (i) with Amazon's explanation of that price.
+- Delivery day in bold, time that is left in green, the place it is delivered to (tap to change it).
+- "Customers usually keep this item." in its green frame.
+- Heart and share under the photo; the heart needs you to be signed in.
+- Quantity is a wide white field.
+- "About the Brand" and "Product Description" carry their names.
+
+## 0.8.8 - 2026-12-31
+- The big pictures on the home page follow the rules of Amazon's own page: they go round once, run back to the first and stay, a touch stops them, and moving pictures are loaded at the start, run only as often as Amazon wants and go on where they were
+- The white shade behind the search field stays while you scroll back up
+- More links on the home page open as our own list of products
+
+## 0.8.7 - 2026-12-31
+- The page behind a product or the cart stays awake while you look at it, so "Add to Cart" and the cart's buttons answer as fast as before
+
+## 0.8.6 - 2026-12-31
+- Moving pictures on the home page and film ads are kept on the phone: each part is fetched only once and only when it is played, which saves a lot of mobile data
+
+## 0.8.5 - 2026-12-31
+- Amazon's pages behind the app rest as soon as they have nothing more to do, instead of working on unseen: less battery and less heat
+- Closing the app also closes these pages
+- The window for the ZIP code shows only the place, without "Update" behind it
+
+## 0.8.4 - 2026-12-31
+- Button with a pin beside the search field: choose the ZIP code to deliver to, so prices and delivery days are right without signing in
+
 ## 0.8.3 - 2026-12-31
 - Film ads play at the top of the results, silent until you want the sound, with their product below
 - "Keep shopping for" puts only products you opened under "Recently viewed"

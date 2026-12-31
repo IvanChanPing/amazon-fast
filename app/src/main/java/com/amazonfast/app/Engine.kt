@@ -29,11 +29,34 @@ class Engine(
     private val onState: (Engine, JSONObject) -> Unit,
     private val onProblem: (Engine, String) -> Unit,
 ) : FrameLayout(ctx) {
-    companion object { var tester = "" } // set only when a program and not a person uses the app (am start --es agent NAME); Amazon wants such a visitor to say its name
+    companion object {
+        private val awake = HashSet<Engine>() // pages that still have something to do; when there is none, the timers of all pages stand still
+
+        var tester = "" // set only when a program and not a person uses the app (am start --es agent NAME); Amazon wants such a visitor to say its name
+    }
 
     private var web: WebView? = null
     private val script = ctx.assets.open("engine.js").bufferedReader().use { it.readText() }
-    private val sleep = Runnable { if (!shown) web?.visibility = View.INVISIBLE }
+    /** What this page belongs to is on the screen, so its buttons may be pressed any moment: it does not rest. Waking it first made "Add to Cart" up to 4 s slower. */
+    var needed = false
+        set(yes) {
+            if (field == yes) return
+            field = yes
+            if (yes) {
+                if (this in awake) return // at work already, perhaps still loading
+                wake()
+            }
+            settle(if (yes || last?.has("ms") == true) 1500 else 120_000)
+        }
+    private val rest = Runnable { stand() }
+    private var restBy = 0L // while it is about to rest: the latest moment for it
+    private val sleep = Runnable {
+        if (!shown) {
+            web?.visibility = View.INVISIBLE
+            restBy = SystemClock.uptimeMillis() + 20_000
+            postDelayed(rest, 6000)
+        }
+    }
     private val reader = java.util.concurrent.Executors.newSingleThreadExecutor() // one thread, so messages keep their order
     var shown = false
         private set
@@ -88,6 +111,9 @@ class Engine(
                 Diag.note("$name: page process gone, crash=${detail.didCrash()}")
                 removeAllViews()
                 view.destroy()
+                removeCallbacks(rest)
+                restBy = 0
+                awake -= this@Engine
                 last = null
                 make()
                 onProblem(this@Engine, "The page was closed by Android. Please try again.")
@@ -107,12 +133,17 @@ class Engine(
             return
         }
         if (!fresh) return // the page before, still talking
-        if (t == "menu" || t == "photo") { // an answer to run(), not the state of the page
+        if (t == "menu" || t == "photo" || t == "place") { // an answer to run(), not the state of the page
             onState(this, o)
             return
         }
         val first = last?.optJSONArray("ms") == null
         last = o
+        val left = if (needed) 0L else restBy - SystemClock.uptimeMillis()
+        if (left > 0) { // something new still came: a little more time
+            removeCallbacks(rest)
+            postDelayed(rest, minOf(left, 6000L))
+        }
         if (first && o.optJSONArray("ms") != null) {
             Diag.note("$name: $t ${o.optString("path")} page times first byte, text, scripts, all = ${o.optJSONArray("ms")}${if (o.has("helper")) ", assistant " + o.optJSONArray("helper") else ""}")
             settle(1500)
@@ -154,6 +185,7 @@ class Engine(
         startedAt = SystemClock.uptimeMillis()
         wake()
         web?.loadUrl(url)
+        settle(120_000) // a page that never gets complete must rest some time too
     }
 
     /** Presses the page's own button. `then` gets false if the page has no such button. */
@@ -193,7 +225,42 @@ class Engine(
     // An unseen page must not cost drawing time once it has arrived, and must never take a touch, the keyboard or a screen reader.
     private fun wake() {
         removeCallbacks(sleep)
-        web?.visibility = View.VISIBLE
+        removeCallbacks(rest)
+        restBy = 0
+        val w = web ?: return
+        w.visibility = View.VISIBLE
+        if (awake.add(this)) {
+            w.onResume()
+            w.resumeTimers()
+        }
+    }
+
+    /**
+     * Android's web engine does not care that a view is invisible: the page goes on moving its pictures and running its timers. So a page that has
+     * said all it had to say is told to rest, as a browser does with a tab in the background. What it holds stays, and wake() starts it again.
+     */
+    private fun stand() {
+        restBy = 0
+        if (shown || needed) return
+        if (last?.has("ms") != true && SystemClock.uptimeMillis() - startedAt < 120_000) { // still loading: its scripts are needed until it is complete
+            postDelayed(rest, 3000)
+            return
+        }
+        if (!awake.remove(this)) return
+        web?.onPause()
+        if (awake.isEmpty()) web?.pauseTimers() // stops them for all pages, so only when no other page is at work
+        Diag.note("$name: page rests, still at work: ${awake.map { it.name }}")
+    }
+
+    /** The app is closed: without this the pages would go on in the background. */
+    fun end() {
+        removeCallbacks(sleep)
+        removeCallbacks(rest)
+        awake -= this
+        removeAllViews()
+        web?.destroy()
+        web = null
+        reader.shutdown()
     }
 
     private fun settle(ms: Long) {

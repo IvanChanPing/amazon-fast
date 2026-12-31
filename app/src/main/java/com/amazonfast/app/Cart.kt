@@ -41,6 +41,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -248,10 +249,7 @@ private fun CartLine(s: Shop, i: CartItem, saved: Boolean, m: Modifier) {
                 }
                 if (i.was.isNotEmpty()) BasicText(struck(i.was), style = words(13.sp, Grey))
                 if (i.unit.isNotEmpty()) T(i.unit, 13.sp, Grey)
-                if (i.prime) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Drawn(CHECK, 12.dp, Color(0xFFFF6A00), 4f)
-                    T("prime", 15.sp, Color(0xFF1A7CFF), true, 1)
-                }
+                if (i.prime) Prime()
                 if (i.delivery.isNotEmpty()) BasicText(strong(i.delivery, i.day), style = words(13.sp))
                 if (i.returns.isNotEmpty()) T(i.returns, 13.sp, Link)
                 if (i.stock.isNotEmpty()) T(i.stock, 13.sp, if (i.few) Red else Green)
@@ -281,8 +279,16 @@ private fun Fact(line: String) {
     }
 }
 
+/** Amazon's prime sign: orange tick, "prime" in blue, and behind it "Two-Day" if Amazon says so. */
+@Composable
+internal fun Prime(after: String = "", size: TextUnit = 15.sp) = Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+    Drawn(CHECK, 12.dp, Color(0xFFFF6A00), 4f)
+    T("prime", size, Color(0xFF1A7CFF), true, 1)
+    if (after.isNotEmpty()) T(after, size, bold = true, lines = 1, m = Modifier.padding(start = 4.dp))
+}
+
 /** "Typical price: $23.98" with the number struck through. */
-private fun struck(line: String): AnnotatedString = buildAnnotatedString {
+internal fun struck(line: String): AnnotatedString = buildAnnotatedString {
     val at = line.indexOf('$').coerceAtLeast(0)
     append(line.take(at))
     withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) { append(line.drop(at)) }

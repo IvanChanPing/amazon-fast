@@ -19,6 +19,8 @@ const val BAR = 72 // dp, height of the bar above Amazon's page when it is shown
 
 /** Our screens on top, Amazon's real pages under them in the same place. Sign-in and checkout bring the real page to the front. */
 class MainActivity : ComponentActivity() {
+    private val engines = mutableListOf<Engine>()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT), SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT))
         super.onCreate(null) // the pages can't be restored, so neither are the screens
@@ -27,7 +29,6 @@ class MainActivity : ComponentActivity() {
         fastestScreen()
         val root = FrameLayout(this)
         val screens = ComposeView(this)
-        val engines = mutableListOf<Engine>()
         var front: Engine? = null // the page of Amazon that the person sees
         var above = 0
         var below = 0
@@ -87,6 +88,11 @@ class MainActivity : ComponentActivity() {
         window.attributes = window.attributes.apply { preferredDisplayModeId = best.modeId }
         if (Build.VERSION.SDK_INT >= 35) window.decorView.requestedFrameRate = best.refreshRate
         Diag.note("screen: ${now.refreshRate} Hz now, asked for ${best.refreshRate}")
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        engines.forEach { it.end() }
     }
 
     override fun onPause() {

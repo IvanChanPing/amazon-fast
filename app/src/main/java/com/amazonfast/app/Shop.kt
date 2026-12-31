@@ -46,9 +46,40 @@ data class Way(val name: String, val url: String, val photo: String, val price: 
 data class Card(
     val big: Boolean, val title: String, val sub: String, val light: Boolean, val url: String, val ad: Boolean, val items: List<Way>,
     val photo: String = "", val sign: String = "", val film: String = "", val note: String = "", val ground: String = "", val ends: Long = 0, val foot: Way? = null, val under: String = "",
+    val loops: Int = 0, val end: String = "", // how often the film runs (0 = for ever) and the picture that stays after it
 ) {
     val face get() = photo.ifEmpty { ground }
     val key = "$title ${photo.ifEmpty { items.firstOrNull()?.run { photo.ifEmpty { url } } ?: url }}"
+}
+/** How far the film of a big picture has got. It goes on from there when its picture is in front again, and after its last round it stays at its end, as on Amazon's page. */
+class Run {
+    var at = 0 // ms
+    var rounds = 0
+    var half by mutableStateOf(false) // past its middle: time to have the picture ready that stays
+    var over by mutableStateOf(false)
+    private var since = 0L
+    private var free = 0L
+
+    fun starts() { since = SystemClock.uptimeMillis() }
+
+    /** One round is over, or it was stopped. */
+    fun rests() {
+        if (since > 0) free = SystemClock.uptimeMillis() + 500
+        since = 0
+    }
+
+    /** The row waits for a running film: until its round is over and half a second longer, 9 s at most. Seen on Amazon's page: only for films with a number of rounds. */
+    fun holds(): Boolean {
+        val now = SystemClock.uptimeMillis()
+        return (since > 0 && now - since < 9000) || now < free
+    }
+
+    fun again(loops: Int) {
+        at = 0
+        rounds = (loops - 1).coerceAtLeast(0)
+        half = false
+        over = false
+    }
 }
 /** A round button above the results; `options` empty = one tap does it. */
 data class Filter(val name: String, val url: String, val on: Boolean, val options: List<Filter>)
@@ -72,8 +103,25 @@ class Quick(val from: Item) {
     var asin by mutableStateOf(from.asin)
     var open by mutableStateOf(true)
 }
-/** `note` = what Amazon writes under a size, "2 options from $20.32". */
-data class Option(val asin: String, val label: String, val photo: String, val on: Boolean, val note: String)
+/** One colour or size. `note` = what Amazon writes instead of a price, "2 options from $20.32"; `was` = old price, `deal` = "Limited time", `day` = "Sat, Jan 2" behind the prime sign. */
+data class Option(
+    val asin: String, val label: String, val photo: String, val on: Boolean, val note: String,
+    val price: String = "", val was: String = "", val deal: String = "", val day: String = "", val prime: Boolean = false,
+)
+/**
+ * What stands round the price on Amazon's page. `deal` = "Limited time deal", `before` = "List Price" or "Typical price" and `why` = Amazon's explanation of it,
+ * `keep` = "Customers usually keep this item.", `low` = "365-day low price", `lines` = the delivery lines in pieces with "b" for bold and "g" for green,
+ * `fast` = "Two-Day" behind the prime sign, `leaf` = "Shorter shipping distance" with its explanation, `late` = "Add to Saturday's delivery",
+ * `guide` = there is a size guide, `finder` = there is "Find your size".
+ */
+data class Terms(
+    val deal: String, val before: String, val why: String, val keep: String, val low: String, val lines: List<List<Pair<String, String>>>, val prime: Boolean, val fast: String,
+    val leaf: String, val leafSays: String, val late: String, val guide: Boolean, val finder: Boolean,
+)
+/** The low panel from below with an explanation by Amazon (InfoPanel in QuickLook.kt). `leaf` = with the green leaf in front of its heading. */
+class Info(val title: String, val text: String, val leaf: Boolean = false) {
+    var open by mutableStateOf(true)
+}
 data class Film(val title: String, val url: String, val photo: String, val long: String)
 data class Choice(val name: String, val now: String, val options: List<Option>)
 data class Product(
@@ -85,6 +133,7 @@ data class Product(
     val offers: String, // only other sellers have it: "1 option from $18.90"
     val most: Int, // so many of it can go into the cart at once
     val others: String, // others sell it too: "New (2) from $21.58"
+    val terms: Terms,
 )
 /** One seller in the list of all sellers. `n` = its place in Amazon's list, `state` = New or Used, `say` = "95% positive ...", `can` = has an Add to Cart button. */
 data class Offer(
@@ -216,6 +265,12 @@ class Shop(private val kept: SharedPreferences, make: (String, (Engine, JSONObje
     private val main = Handler(Looper.getMainLooper())
     val stack = mutableStateListOf<Page>(Page.Home)
     val top get() = stack.last()
+
+    /** Something else is on the screen: the pages whose buttons can be pressed there stay awake, all others may rest. */
+    fun looking() {
+        detail.needed = top is Page.Detail || quick?.open == true || market?.open == true
+        basket.needed = top == Page.InCart
+    }
     var query: String
         get() = list.query
         private set(v) { list.query = v }
@@ -301,8 +356,12 @@ class Shop(private val kept: SharedPreferences, make: (String, (Engine, JSONObje
     var zoom by mutableStateOf<Zoom?>(null)
     var quick by mutableStateOf<Quick?>(null)
     var market by mutableStateOf<Market?>(null)
+    var info by mutableStateOf<Info?>(null)
     var barAway by mutableStateOf(false) // the product page puts Add to Cart where the bottom bar stands
     var tint by mutableStateOf<Color?>(null) // colour of the big picture on the home page; the top bar takes it on
+    val runs = HashMap<String, Run>() // by the address of the film
+    var rowOver by mutableStateOf(false) // the big pictures have gone round once, or a finger has touched them: they do not move by themselves any more
+    var homeAway by mutableStateOf(false) // the coloured top of the home page is no longer behind the search field
     var homeDown by mutableStateOf(false) // the home page is being moved towards its end: shop buttons away, white veil behind the search field
     var film by mutableStateOf<Film?>(null) // product video that is playing
     val shelves = mutableStateMapOf<String, Shelves>() // store pages and best seller lists, by address
@@ -343,6 +402,7 @@ class Shop(private val kept: SharedPreferences, make: (String, (Engine, JSONObje
     private var sawSignIn = false
     private var stepSeen = ""
     private var belowSeen = ""
+    private val shapesSeen = HashSet<String>()
 
     private val front = make("home", ::onState, ::onProblem)
     private val results = make("search", ::onState, ::onProblem)
@@ -574,7 +634,7 @@ class Shop(private val kept: SharedPreferences, make: (String, (Engine, JSONObje
         val path = if (u.host == "www.amazon.com") u.path ?: "" else ""
         when {
             asin != null -> open(asin)
-            path.trimEnd('/') == "/s" -> go(whole, true, if (u.getQueryParameter("k") == null) name else "", over = true)
+            path.trimEnd('/') == "/s" || path.startsWith("/s/") -> go(whole, true, if (u.getQueryParameter("k") == null) name else "", over = true)
             path.isNotEmpty() && u.getQueryParameter("field-lbr_brands_browse-bin") != null -> go(whole, true, name.ifEmpty { "Brand" })
             SHELF.containsMatchIn(path) || MINE.containsMatchIn(path) -> visit(whole, name)
             BROWSE.containsMatchIn(path) -> go(whole, true, name.ifEmpty { "Shop all" })
@@ -808,6 +868,40 @@ class Shop(private val kept: SharedPreferences, make: (String, (Engine, JSONObje
         lens.run("window.fastPhoto?fastPhoto('$text'):''") { ok -> if (!ok) lensFailed("Amazon's photo search page did not take the picture.", "page has no fastPhoto") }
     }
 
+    // ---- where to deliver (Place.kt) ----
+    var place by mutableStateOf("") // as Amazon's page says it: "New York 10001"
+    var placing by mutableStateOf(false) // the window is open
+    var placeBusy by mutableStateOf(false)
+    var placeNote by mutableStateOf("")
+
+    fun deliverTo(zip: String) {
+        if (placeBusy || zip.length != 5 || !zip.all { it in '0'..'9' }) return
+        placeBusy = true
+        placeNote = ""
+        val at = now()
+        front.run("window.fastPlace?fastPlace('$zip'):''") { ok -> if (!ok) placeFailed("the home page has no key for it yet") }
+        main.postDelayed({ if (placeBusy && now() - at >= 15_000) placeFailed("no answer in 15 s") }, 15_100)
+    }
+
+    private fun placeFailed(why: String) {
+        placeBusy = false
+        placeNote = "Amazon did not take this ZIP code. Please check it and try again."
+        Diag.note("place: failed, $why")
+    }
+
+    private fun gotPlace(o: JSONObject) {
+        if (!placeBusy) return
+        if (!o.optBoolean("ok")) return placeFailed(o.optString("fail").ifEmpty { "refused" })
+        placeBusy = false
+        placing = false
+        place = o.optString("to")
+        Diag.note("place: changed")
+        products.clear() // prices and delivery days of the old place
+        shelves.clear()
+        reloadHome()
+        loadCart()
+    }
+
     private fun gotPhoto(o: JSONObject) {
         if (!lensBusy) return
         val things = o.optJSONArray("things").objects().map { t ->
@@ -842,11 +936,21 @@ class Shop(private val kept: SharedPreferences, make: (String, (Engine, JSONObje
         if (kindOf(front) == "home" && (top as? Page.Web)?.engine !== front) front.reveal(1f)
     }
 
+    private var bigAsked = 0L to 0 // which home page, and how many big pictures it had when it was asked for more
+    private var bigTimes = 0
+
+    /** The row goes round for ever by itself. The page is asked twice for more than it has, then not again until there are more. */
     fun bigSeen(n: Int) {
-        if (kindOf(front) == "home" && (top as? Page.Web)?.engine !== front) front.swipe(n)
+        if (kindOf(front) != "home" || (top as? Page.Web)?.engine === front) return
+        val ask = front.startedAt to n
+        bigTimes = if (ask == bigAsked) bigTimes + 1 else 1
+        bigAsked = ask
+        if (bigTimes <= 2) front.swipe(n)
     }
 
     fun reloadHome() {
+        runs.clear()
+        rowOver = false
         homeNote = ""
         front.load("$HOME/")
     }
@@ -1301,7 +1405,17 @@ class Shop(private val kept: SharedPreferences, make: (String, (Engine, JSONObje
         showWeb(e, title, "fallback")
     }
 
+    /** Things only Amazon's own page can do (its lists, "Find your size", adding to a delivery that is on its way): shown there, the person presses. */
+    fun onAmazon(asin: String, title: String) {
+        if (wanted != asin || kindOf(detail) != "product") fetch(asin)
+        showWeb(detail, title, "product")
+    }
+
+    /** The heart: Amazon keeps lists only for people who are signed in. */
+    fun heart(asin: String) = if (signedIn == true) onAmazon(asin, "Add to your list") else signIn()
+
     private fun showWeb(e: Engine, title: String, why: String) {
+        info?.open = false
         quick?.open = false
         market?.open = false
         stack.add(Page.Web(e, title, why))
@@ -1329,6 +1443,16 @@ class Shop(private val kept: SharedPreferences, make: (String, (Engine, JSONObje
         if (sorting) {
             sorting = false
             return true
+        }
+        if (placing) {
+            placing = false
+            return true
+        }
+        info?.let {
+            if (it.open) {
+                it.open = false
+                return true
+            }
         }
         if (film != null) {
             film = null
@@ -1410,8 +1534,11 @@ class Shop(private val kept: SharedPreferences, make: (String, (Engine, JSONObje
         when (o.optString("t")) {
             "menu" -> return gotMenu(o)
             "photo" -> return gotPhoto(o)
+            "place" -> return gotPlace(o)
         }
         if (o.has("count")) count = o.getInt("count")
+        if (e === front && o.has("to") && !placeBusy) place = // only the home page names the town too
+             o.getString("to") // never in the log
         if (o.has("signedIn")) {
             val yes = o.getBoolean("signedIn")
             if (signedIn != yes) Diag.note("signed in = $yes")
@@ -1570,7 +1697,7 @@ class Shop(private val kept: SharedPreferences, make: (String, (Engine, JSONObje
             Card(
                 c.optBoolean("big"), c.optString("title"), c.optString("sub"), c.optBoolean("light"), c.optString("url"), c.optBoolean("ad"),
                 c.optJSONArray("items").objects().map(::way), c.optString("photo"), c.optString("sign"), c.optString("film"), c.optString("note"), c.optString("ground"), c.optLong("ends"),
-                c.optJSONObject("foot")?.let(::way), c.optString("under"),
+                c.optJSONObject("foot")?.let(::way), c.optString("under"), c.optInt("loops"), c.optString("end"),
             )
         }.distinctBy { it.big to it.key }
         o.optJSONArray("links").objects().map(::way).let { if (it.isNotEmpty()) shops = it }
@@ -1597,7 +1724,7 @@ class Shop(private val kept: SharedPreferences, make: (String, (Engine, JSONObje
             o.optString("title"), o.optString("brand"), o.optString("price"), o.optString("typical"), o.optString("savings"), o.optString("rating"),
             o.optString("reviews"), o.optString("availability"), o.optString("delivery"), o.optJSONArray("photos").strings(),
             o.optJSONArray("choices").objects().map { c ->
-                Choice(c.optString("name"), c.optString("now"), c.optJSONArray("options").objects().map { Option(it.getString("asin"), it.optString("label"), it.optString("photo"), it.optBoolean("on"), it.optString("note")) })
+                Choice(c.optString("name"), c.optString("now"), c.optJSONArray("options").objects().map { Option(it.getString("asin"), it.optString("label"), it.optString("photo"), it.optBoolean("on"), it.optString("note"), it.optString("price"), it.optString("was"), it.optString("deal"), it.optString("day"), it.optBoolean("prime")) })
             },
             o.optBoolean("canAdd"), o.optBoolean("top"), o.optString("ready") != "loading",
             o.optJSONArray("parts").objects().map { x ->
@@ -1621,7 +1748,17 @@ class Shop(private val kept: SharedPreferences, make: (String, (Engine, JSONObje
             o.optString("badge"),
             o.optJSONArray("films").objects().map { Film(it.optString("title"), it.optString("url"), it.optString("photo"), it.optString("long")) },
             o.optJSONArray("trail").objects().map(::filter), o.optString("brandUrl"), o.optBoolean("early"), o.optBoolean("gone"), o.optString("offers"), o.optInt("most", 1), o.optString("others"),
+            (o.optJSONObject("offer") ?: JSONObject()).let { x ->
+                val lines = x.optJSONArray("when")
+                Terms(
+                    x.optString("deal"), x.optString("before"), x.optString("why"), x.optString("keep"), x.optString("low"),
+                    (0 until (lines?.length() ?: 0)).map { n -> lines!!.getJSONArray(n).let { l -> (0 until l.length()).map { l.getJSONArray(it).let { w -> w.getString(0) to w.getString(1) } } } },
+                    x.optBoolean("prime"), x.optString("fast"), x.optString("leaf"), x.optString("leafSays"), x.optString("late"), x.optBoolean("guide"), x.optBoolean("finder"),
+                )
+            },
         )
+        // How Amazon builds parts we cannot show yet (price history, highlights ...): names of its pieces, no text. Each kind once for each start of the app.
+        o.optJSONObject("shapes")?.let { x -> x.keys().forEach { k -> if (shapesSeen.add(k)) Diag.note("product: Amazon's page has a part \"$k\", built as ${x.optString(k)}") } }
         val before = products[asin]
         if (before?.done == true && !p.done && addWanted.isEmpty()) return // loaded again after signing in: keep the full page on screen until the new one is whole
         products[asin] = p

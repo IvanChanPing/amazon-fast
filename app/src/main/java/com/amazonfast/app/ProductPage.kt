@@ -19,6 +19,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
@@ -29,10 +30,12 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -44,19 +47,28 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import org.json.JSONArray
 
 private const val DETAILS = 4 // list places before it: head, photos, price, buy
 
 /**
- * Product page, in the order of Amazon's own app (pictures, 2026-12-30): title, photos, price, delivery, sizes and colours, Add to Cart,
+ * Product page, in the order of Amazon's own app (pictures, 2026-12-31): title, photos with heart and share, colours and sizes, price, delivery, Add to Cart,
  * then Product details, Explore (other products) and Customer reviews, with a bar to slide between them.
  * What the list already knew is shown at once and stays where it is; everything that arrives later goes below it, so nothing jumps.
  */
@@ -105,6 +117,7 @@ internal fun Detail(s: Shop, page: Page.Detail) {
     val pill by remember(telling) { derivedStateOf { list.firstVisibleItemIndex >= DETAILS && (telling || !list.lastScrolledBackward) } }
     LaunchedEffect(pill) { s.barAway = pill }
 
+    val bar = with(LocalDensity.current) { 53.dp.roundToPx() }
     Box(Modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize(), list, contentPadding = PaddingValues(14.dp, 14.dp, 14.dp, 80.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             item("head") {
@@ -115,7 +128,6 @@ internal fun Detail(s: Shop, page: Page.Detail) {
                             Soft(maker) { if (it.isNotEmpty()) T(it, 14.sp, Link, lines = 1, m = Modifier.clickable(role = Role.Button) { s.brand(it, p?.brandUrl ?: "") }.padding(vertical = 7.dp)) }
                         }
                         Stars(from?.rating?.ifEmpty { null } ?: p?.rating ?: "", from?.reviews?.ifEmpty { null } ?: p?.reviews ?: "", Link)
-                        Tap("Share", SHARE, 18.dp, 34.dp, Grey) { share(ctx, from?.title ?: p?.title ?: "", "https://www.amazon.com/dp/${page.asin}") }
                     }
                     val whole = p?.title ?: ""
                     val short = from?.title ?: ""
@@ -125,8 +137,8 @@ internal fun Detail(s: Shop, page: Page.Detail) {
             }
             item("photos") {
                 Column {
-                    if (photos.isEmpty()) Box(Modifier.breathe().fillMaxWidth().height(350.dp).background(Wait, RoundedCornerShape(8.dp))) else HorizontalPager(
-                        pager, Modifier.fillMaxWidth().height(350.dp).standsAt(place),
+                    if (photos.isEmpty()) Box(Modifier.breathe().bleed().height(380.dp).background(Wait)) else HorizontalPager(
+                        pager, Modifier.bleed().height(380.dp).standsAt(place),
                         flingBehavior = PagerDefaults.flingBehavior(pager, snapAnimationSpec = glide(280)),
                     ) { n ->
                         photos.getOrNull(n)?.let { url ->
@@ -134,37 +146,58 @@ internal fun Detail(s: Shop, page: Page.Detail) {
                             if (n == 0) Photo(url, m.flies(page.fly), before) else Photo(url, m)
                         }
                     }
-                    Row(Modifier.fillMaxWidth().padding(top = 8.dp).height(16.dp), Arrangement.Center, Alignment.CenterVertically) { // dots; their place is kept free from the start
-                        if (photos.size > 1) Row(Modifier.appear()) {
-                            repeat(photos.size) {
-                                val on = it == pager.currentPage
-                                val wide by animateDpAsState(if (on) 18.dp else 8.dp, glide(220), label = "dot")
-                                val color by animateColorAsState(if (on) Teal else Edge, glide(220), label = "dot colour")
-                                Box(Modifier.padding(horizontal = 4.dp).size(wide, 8.dp).background(color, CircleShape))
+                    Box(Modifier.fillMaxWidth().height(48.dp)) { // at most five round dots, the one of now black, the last one small if more follow; at the right heart and share
+                        if (photos.size > 1) Row(Modifier.align(Alignment.Center).appear(), Arrangement.spacedBy(9.dp), Alignment.CenterVertically) {
+                            val start = (pager.currentPage - 2).coerceIn(0, (photos.size - 5).coerceAtLeast(0))
+                            repeat(minOf(5, photos.size)) {
+                                val n = start + it
+                                val color by animateColorAsState(if (n == pager.currentPage) Ink else Color(0xFF949494), glide(220), label = "dot colour")
+                                val size by animateDpAsState(if ((it == 4 && n < photos.lastIndex) || (it == 0 && n > 0)) 6.dp else 9.dp, glide(220), label = "dot")
+                                Box(Modifier.size(9.dp), Alignment.Center) { Box(Modifier.size(size).background(color, CircleShape)) }
                             }
+                        }
+                        Row(Modifier.align(Alignment.CenterEnd)) {
+                            Tap("Add to a list", HEART, 25.dp, 46.dp) { s.heart(page.asin) }
+                            Tap("Share", SHARE, 23.dp, 46.dp) { share(ctx, from?.title ?: p?.title ?: "", "https://www.amazon.com/dp/${page.asin}") }
                         }
                     }
                 }
             }
             item("price") {
                 val clear by animateFloatAsState(if (p != null && fresh == null) .4f else 1f, glide(200), label = "price")
-                Column(Modifier.graphicsLayer { alpha = clear }, Arrangement.spacedBy(8.dp)) {
-                    Row(Modifier.heightIn(min = 54.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (p != null && p.savings.isNotEmpty()) T(p.savings, 26.sp, Red, m = Modifier.padding(end = 12.dp).appear())
-                        Soft(p?.price?.ifEmpty { null } ?: from?.price ?: "") { Price(it, 34.sp, 15.sp) }
-                        if (p != null && p.typical.isNotEmpty()) T("Typical price: ${p.typical}", 13.sp, Grey, m = Modifier.padding(start = 12.dp).appear())
+                val chart = parts.indexOfFirst { it.id == "sizeChart" }
+                val toGuide = { // opens the part "Size guide" further down and goes there
+                    state(chart).targetState = true
+                    scope.launch { list.glideTo(DETAILS + 1 + (0 until chart).sumOf { 1 + rest(it) }, bar) }
+                    Unit
+                }
+                Column(Modifier.bleed()) {
+                    Box(Modifier.fillMaxWidth().height(5.dp).background(Color(0xFFF0F2F2)))
+                    Shown((p == null || (p.choices.isEmpty() && !p.done)) && (from?.dots?.size ?: 0) > 1) { // the list knew that there are colours: their place, so that the price does not jump down later
+                        Column(Modifier.breathe().padding(14.dp), Arrangement.spacedBy(10.dp)) {
+                            Box(Modifier.size(130.dp, 18.dp).background(Wait, RoundedCornerShape(4.dp)))
+                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) { repeat(3) { Box(Modifier.size(106.dp, 200.dp).background(Wait, RoundedCornerShape(12.dp))) } }
+                        }
                     }
-                    val delivery = p?.delivery?.ifEmpty { null } ?: from?.delivery ?: ""
-                    if (delivery.isNotEmpty()) Soft(delivery, Modifier.appear()) { T(it, 14.sp) }
-                    if (p != null) Column(Modifier.appear(), Arrangement.spacedBy(10.dp)) {
-                        if (p.availability.isNotEmpty()) Soft(p.availability) { T(it, 18.sp, if (it.startsWith("In Stock")) Green else Red) }
-                        p.choices.forEach { c -> Choices(c, page.asin) { s.choose(it) } }
+                    if (p != null && p.choices.isNotEmpty()) Column(Modifier.appear().padding(vertical = 14.dp), Arrangement.spacedBy(20.dp)) {
+                        p.choices.forEachIndexed { n, c -> Choices(c, page.asin, 14.dp, if (n == p.choices.lastIndex && chart >= 0) toGuide else null) { s.choose(it) } }
                     }
+                    Shown(p?.terms?.finder == true) { // grey line over the whole width: Amazon's own questions about your size
+                        Row(Modifier.fillMaxWidth().clickable(role = Role.Button) { s.onAmazon(page.asin, "Find your size") }.background(Color(0xFFF0F2F2)).padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                            T("Find your size", 15.sp, bold = true, m = Modifier.weight(1f))
+                            Drawn(RIGHT, 16.dp)
+                        }
+                    }
+                    Offered(s, page.asin, p, from, Modifier.graphicsLayer { alpha = clear }.padding(14.dp, 10.dp, 14.dp, 0.dp))
                 }
             }
             item("buy") {
                 Column(Modifier.padding(vertical = 6.dp)) {
                     Buy(s, page.asin, fresh)
+                    val late = p?.terms?.late ?: ""
+                    Shown(late.isNotEmpty()) { // blue and round, "Add to Saturday's delivery": that orders at once, so it is pressed on Amazon's own page
+                        Box(Modifier.padding(top = 10.dp).fillMaxWidth().height(44.dp).clickable(role = Role.Button) { s.onAmazon(page.asin, late) }.background(Color(0xFF0562FF), CircleShape), Alignment.Center) { T(lastOf(late), 15.sp, Color.White, lines = 1) }
+                    }
                     Shown(p != null && p.others.isNotEmpty()) { // white line with a thin frame: opens the list of all sellers
                         val shape = RoundedCornerShape(8.dp)
                         Row(Modifier.padding(top = 12.dp).fillMaxWidth().clickable(role = Role.Button) { s.sellers(page.asin) }.border(1.dp, Edge, shape).padding(14.dp, 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -215,8 +248,7 @@ internal fun Detail(s: Shop, page: Page.Detail) {
             }
         }
 
-        val past by remember { derivedStateOf { list.firstVisibleItemIndex >= 2 } }
-        val bar = with(LocalDensity.current) { 53.dp.roundToPx() }
+        val past by remember { derivedStateOf { list.firstVisibleItemIndex >= DETAILS - 1 } } // past colours and price, which it would cover
         val here by remember(explore, reviews, said != null) {
             derivedStateOf {
                 val at = list.layoutInfo.visibleItemsInfo.firstOrNull { it.offset + it.size > bar }?.index ?: 0 // first one below the bar
@@ -238,6 +270,108 @@ internal fun Detail(s: Shop, page: Page.Detail) {
             Column(Modifier.fillMaxWidth().background(Color.White)) {
                 Box(Modifier.fillMaxWidth().height(1.dp).background(Edge))
                 Box(Modifier.padding(12.dp, 8.dp)) { Buy(s, page.asin, fresh, false) }
+            }
+        }
+    }
+}
+
+/**
+ * The part with the price, as on Amazon's page: "Customers usually keep this item." in a green frame with a thick left side, a thin line, the red "Limited time deal",
+ * -43% and the price with the blue "365-day low price" beside it, "List Price" struck out with an (i), prime sign, delivery with the day in bold and the time that is left
+ * in green, the green leaf "Shorter shipping distance", the place, and how many are left.
+ */
+@Composable
+private fun Offered(s: Shop, asin: String, p: Product?, from: Item?, m: Modifier) = Column(m, Arrangement.spacedBy(8.dp)) {
+    val t = p?.terms
+    val keep = t?.keep ?: ""
+    Shown(keep.isNotEmpty()) {
+        val shape = RoundedCornerShape(8.dp)
+        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).clip(shape).border(2.dp, Green, shape)) {
+            Box(Modifier.width(14.dp).fillMaxHeight().background(Green))
+            T(lastOf(keep), 16.sp, m = Modifier.padding(18.dp, 14.dp))
+        }
+    }
+    Box(Modifier.fillMaxWidth().height(1.dp).background(Edge))
+    val deal = t?.deal ?: ""
+    Shown(deal.isNotEmpty()) { T(lastOf(deal), 16.sp, Color.White, true, 1, Modifier.background(Red, RoundedCornerShape(4.dp)).padding(9.dp, 5.dp)) }
+    Row(Modifier.heightIn(min = 50.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (p != null && p.savings.isNotEmpty()) T(p.savings, 30.sp, Red, m = Modifier.padding(end = 10.dp).appear())
+        Soft(p?.price?.ifEmpty { null } ?: from?.price ?: "") { Price(it, 36.sp, 16.sp) }
+        if (t != null && t.low.isNotEmpty()) T(t.low, 14.sp, Sky, lines = 1, m = Modifier.padding(start = 10.dp).appear().border(1.dp, Sky, CircleShape).padding(11.dp, 5.dp))
+    }
+    if (p != null && p.typical.isNotEmpty()) Row(Modifier.appear().clickable(t?.why?.isNotEmpty() == true, role = Role.Button) { s.info = Info("", p.terms.why) }, verticalAlignment = Alignment.CenterVertically) {
+        BasicText(struck("${t?.before?.ifEmpty { null } ?: "Typical price"}: ${p.typical}"), style = words(14.sp, Grey))
+        if (t?.why?.isNotEmpty() == true) Box(Modifier.padding(start = 6.dp).size(15.dp).background(Grey, CircleShape).semantics { contentDescription = "What this price means" }, Alignment.Center) { T("i", 10.sp, Color.White, true) }
+    }
+    if (t?.prime == true) Box(Modifier.appear()) { Prime(t.fast, 17.sp) }
+    val lines = t?.lines?.ifEmpty { null } ?: listOf(listOf((p?.delivery?.ifEmpty { null } ?: from?.delivery ?: "") to ""))
+    if (lines[0][0].first.isNotEmpty()) Soft(lines, Modifier.appear()) { all ->
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) { all.forEach { l -> BasicText(said(l), style = words(15.sp)) } }
+    }
+    val leaf = t?.leaf ?: ""
+    Shown(leaf.isNotEmpty()) {
+        Row(Modifier.clickable(role = Role.Button) { s.info = Info(leaf, t?.leafSays?.removePrefix(leaf)?.trim() ?: "", true) }.padding(vertical = 6.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+            Drawn(LEAF, 20.dp, Green)
+            T(lastOf(leaf), 15.sp)
+            Drawn(DOWN, 14.dp)
+        }
+    }
+    if (p != null && s.place.isNotEmpty()) Row(Modifier.appear().clickable(role = Role.Button) { s.placing = true }.padding(vertical = 6.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+        Drawn(PIN, 20.dp)
+        T("Deliver to ${s.place}", 15.sp, Link, lines = 1)
+    }
+    if (p != null && p.availability.isNotEmpty()) Soft(p.availability, Modifier.appear()) { T(it, 18.sp, if (it.startsWith("In Stock")) Green else Red) }
+}
+
+private val Sky = Color(0xFF1569E6) // the blue of Amazon's pills about the price
+
+/** One delivery line: the day in bold, the time that is left in green. */
+private fun said(line: List<Pair<String, String>>) = buildAnnotatedString {
+    line.forEachIndexed { n, (words, how) ->
+        val w = if (n == 0) words.trimStart() else words
+        when (how) {
+            "b" -> withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(w) }
+            "g" -> withStyle(SpanStyle(color = Color(0xFF067D62))) { append(w) }
+            else -> append(w)
+        }
+    }
+}
+
+/**
+ * Amazon's size guide: at the left the kinds of sizes in bold, beside them the sizes to swipe sideways; IN and CM change the numbers if Amazon has both.
+ * The size Amazon recommends (only for people who are signed in) stands in a black frame with "Recommended" above it.
+ */
+@Composable
+private fun SizeTable(b: Block) {
+    var cm by rememberSaveable(b.a) { mutableStateOf(false) }
+    val rows = remember(b, cm) { JSONArray(if (cm && b.b.isNotEmpty()) b.b else b.a).let { a -> (0 until a.length()).map { r -> a.getJSONArray(r).let { l -> (0 until l.length()).map(l::getString) } } }.filter { it.size > 1 } }
+    if (rows.isEmpty()) return
+    val best = rows[0].indexOfFirst { it.startsWith("*") }
+    val cap = if (best > 0) 26.dp else 0.dp
+    val row = rememberScrollState()
+    var at by remember { mutableIntStateOf(0) } // where the recommended size stands; the table opens there, with one size before it
+    val before = with(LocalDensity.current) { 64.dp.roundToPx() }
+    LaunchedEffect(at > 0) { if (at > 0) row.scrollTo((at - before).coerceAtLeast(0)) }
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (b.b.isNotEmpty()) Row(Modifier.border(1.dp, Color(0xFF888C8C), RoundedCornerShape(8.dp))) {
+            listOf("IN" to false, "CM" to true).forEach { (name, on) ->
+                val ground by animateColorAsState(if (cm == on) Color(0xFFEDF8FF) else Color.White, glide(200), label = "unit")
+                Box(Modifier.size(54.dp, 36.dp).clickable(role = Role.RadioButton) { cm = on }.clip(RoundedCornerShape(8.dp)).background(ground).then(if (cm == on) Modifier.border(2.dp, Link, RoundedCornerShape(8.dp)) else Modifier), Alignment.Center) { T(name, 14.sp, bold = cm == on) }
+            }
+        }
+        Row {
+            Column(Modifier.padding(top = cap).width(118.dp)) { rows.forEach { Box(Modifier.height(46.dp), Alignment.CenterStart) { T(it[0], 14.sp, bold = true, lines = 2) } } }
+            Box(Modifier.padding(top = cap).size(1.dp, 46.dp * rows.size).background(Edge))
+            Row(Modifier.horizontalScroll(row)) {
+                for (n in 1 until rows.maxOf { it.size }) {
+                    val shape = RoundedCornerShape(10.dp)
+                    Column((if (n == best) Modifier.onPlaced { at = it.positionInParent().x.toInt() }.border(2.dp, Ink, shape).clip(shape) else Modifier).width(IntrinsicSize.Max).widthIn(min = 64.dp)) {
+                        if (best > 0) Box(Modifier.fillMaxWidth().height(cap).background(if (n == best) Ink else Color.Transparent).padding(horizontal = 10.dp), Alignment.Center) { if (n == best) T("Recommended", 13.sp, Color.White, true, 1) }
+                        rows.forEachIndexed { r, l ->
+                            Box(Modifier.fillMaxWidth().height(46.dp).drawBehind { if (r < rows.lastIndex) drawRect(Edge, Offset(0f, size.height - 1.dp.toPx()), Size(size.width, 1.dp.toPx())) }.padding(horizontal = 12.dp), Alignment.Center) { T((l.getOrNull(n) ?: "").removePrefix("*"), 15.sp, lines = 1) }
+                        }
+                    }
+                }
             }
         }
     }
@@ -308,17 +442,17 @@ internal fun Buy(s: Shop, asin: String, p: Product?, choose: Boolean = true) {
     }
 }
 
-/** "Quantity: 1" with an arrow, as over the button on Amazon's page. A tap unrolls the numbers under it in one row to swipe; choosing one rolls them up again. */
+/** "Quantity: 1" with an arrow, a white field over the whole width as in Amazon's app. A tap unrolls the numbers under it in one row to swipe; choosing one rolls them up again. */
 @Composable
 private fun Amount(now: Int, most: Int, on: Boolean, pick: (Int) -> Unit) {
     var open by remember { mutableStateOf(false) }
-    val turn by animateFloatAsState(if (open) -180f else 0f, glide(260), label = "arrow")
-    val shape = RoundedCornerShape(8.dp)
-    Column(Modifier.padding(bottom = 10.dp)) {
-        Row(Modifier.height(40.dp).clickable(on, role = Role.Button) { open = !open }.background(Color(0xFFF0F2F2), shape).border(1.dp, Edge, shape).padding(horizontal = 14.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-            T("Quantity:", 15.sp)
-            Rolling(now.toString()) { T(it, 15.sp, bold = true) }
-            Drawn(DOWN, 14.dp, m = Modifier.graphicsLayer { rotationZ = turn })
+    val turn by animateFloatAsState(if (open) 90f else 0f, glide(260), label = "arrow")
+    val shape = RoundedCornerShape(10.dp)
+    Column(Modifier.padding(bottom = 14.dp)) {
+        Row(Modifier.fillMaxWidth().height(50.dp).clickable(on, role = Role.Button) { open = !open }.background(Color.White, shape).border(1.dp, Color(0xFF888C8C), shape).padding(horizontal = 18.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+            T("Quantity:", 16.sp)
+            Rolling(now.toString(), Modifier.weight(1f)) { T(it, 16.sp) }
+            Drawn(RIGHT, 16.dp, Grey, 2.6f, m = Modifier.graphicsLayer { rotationZ = turn })
         }
         Shown(open && on) {
             LazyRow(Modifier.padding(top = 8.dp), rememberLazyListState((now - 3).coerceAtLeast(0)), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -382,8 +516,8 @@ private fun PartHead(name: String, open: Boolean, tap: () -> Unit) {
     val turn by animateFloatAsState(if (open) -180f else 0f, glide(260), label = "arrow")
     Column {
         Box(Modifier.fillMaxWidth().height(1.dp).background(Edge))
-        Row(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = tap).padding(vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
-            T(name, 17.sp, bold = true, m = Modifier.weight(1f))
+        Row(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = tap).padding(vertical = 17.dp), verticalAlignment = Alignment.CenterVertically) {
+            T(name, 20.sp, bold = true, m = Modifier.weight(1f))
             Drawn(DOWN, 18.dp, m = Modifier.graphicsLayer { rotationZ = turn })
         }
     }
@@ -404,6 +538,7 @@ private fun OneBlock(b: Block) {
             }
             Box(Modifier.fillMaxWidth().height(1.dp).background(Hair))
         }
+        "table" -> SizeTable(b)
         "img" -> Photo(b.a, Modifier.fillMaxWidth().heightIn(min = 160.dp), scale = ContentScale.FillWidth)
         else -> T(b.a, 14.sp)
     }

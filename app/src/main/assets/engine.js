@@ -132,9 +132,11 @@
     const face = own.find(p => p.w / p.h < 2.2) || (goods.length ? null : own[0]), sign = own.find(p => p !== face && p.w / p.h >= 2.2);
     const back = [...c.querySelectorAll('[data-background-image-url],[style*="background"]')].map(e => attr(e, 'data-background-image-url') || (/url\(["']?(data:image[^"')]+|https:[^"')]+)/.exec(attr(e, 'style')) || [])[1] || '').filter(Boolean);
     const film = one(c, 'video[src^="https"],video source[src^="https"]');
+    let rule = {}; // how often Amazon wants its film to run, and the picture that stays after it
+    try { rule = JSON.parse(attr(one(c, '[data-video-dataset]'), 'data-video-dataset') || '{}'); } catch (e) { /* no rule: it goes on for ever */ }
     return {
       title: head ? head.t : '', sub: at > 0 ? words[at - 1].t : '', under: after && block.contains(after.e) ? after.t : '', note: after && !block.contains(after.e) ? after.t : '', light: !!one(c, '[class*="themingTextColorWhite"]') || !!head && bright(head.e), url: main.href,
-      photo: face ? face.url : back.find(b => /^https/.test(b)) || '', sign: sign ? sign.url : '', film: film ? film.src : '', ground: back.find(b => /^data/.test(b) && b.length < 4000) || '', ends: 0, items: goods.slice(0, 4),
+      photo: face ? face.url : back.find(b => /^https/.test(b)) || '', sign: sign ? sign.url : '', film: rule.autoplayEnabled === false ? '' : film ? film.src : /^https:.*\.mp4/.test(rule.videoUrl) ? rule.videoUrl : '', loops: rule.loop === false ? 1 : +rule.loopCount || 0, end: /^https:/.test(rule.endImageSource) ? rule.endImageSource : '', ground: back.find(b => /^data/.test(b) && b.length < 4000) || '', ends: 0, items: goods.slice(0, 4),
     };
   }
 
@@ -345,12 +347,20 @@
         options: vals[k].map((v, j) => {
           const same = asins[keys.map(o => o === k ? j : sel[o]).join(':')]; // everything else as it is now, or else any with this value
           const other = same || (Object.entries(asins).find(([c]) => +c.split(':')[keys.indexOf(k)] === j) || [])[1];
-          const box = document.getElementById(k + '_' + j), src = attr(one(box, 'img'), 'src');
-          return { asin: other || '', label: String(v), photo: /^https/.test(src) ? src : '', on: j === sel[k], note: text(one(box, '.twister_swatch_price')) };
-        }).filter(o => o.asin),
+          const box = document.getElementById(k + '_' + j), img = one(box, 'img'), src = attr(img, 'data-a-hires') || attr(img, 'src');
+          return { asin: other || '', label: String(v), photo: /^https/.test(src) ? src : '', on: j === sel[k], ...onCard(box), n: box ? [...document.querySelectorAll('li.inline-twister-swatch')].indexOf(box.closest('li')) : -1 };
+        }).filter(o => o.asin).sort((a, b) => (a.n < 0 || b.n < 0 ? 0 : a.n - b.n)),
       }));
     }
     return drawnChoices();
+  }
+  // Amazon fills these in a little after the page. Without a price there is a line like "2 options from $20.32".
+  function onCard(box) {
+    const money = text(one(box, '.normal-price')), soon = one(box, '.deliveryPromise-placeholder');
+    return {
+      price: money, was: text(one(box, '.price-strikethrough')), deal: text(one(box, '.inline-deal-message')), note: money ? '' : text(one(box, '.twister_swatch_price')),
+      day: text(soon).replace(/^(?:amazon )?prime\s*/i, ''), prime: !!one(soon, '[class*="prime"]'),
+    };
   }
   function drawnChoices() {
     return [...document.querySelectorAll('[id^="inline-twister-row-"]')].map(row => ({
@@ -358,7 +368,7 @@
       now: text(one(row, '.inline-twister-dim-title-value')),
       options: [...row.querySelectorAll('li.inline-twister-swatch[data-asin]:not(.swatch-prototype)')].filter(l => attr(l, 'data-asin')).map(l => ({
         asin: attr(l, 'data-asin'), label: attr(one(l, 'img'), 'alt') || text(one(l, '.swatch-title-text')) || text(l).slice(0, 40),
-        photo: attr(one(l, 'img'), 'src'), on: !!one(l, '.a-button-selected'),
+        photo: attr(one(l, 'img'), 'src'), on: !!one(l, '.a-button-selected'), ...onCard(l),
       })),
     })).filter(r => r.options.length > 1 || r.now);
   }
@@ -391,9 +401,23 @@
     return out;
   }
 
+  // Amazon's size chart: its name, the kind of sizes, and the table once in inches and once in centimeters. The first line holds the sizes; the
+  // one Amazon recommends is marked with a star in front.
+  function sizes(e) {
+    const table = one(e, 'table');
+    if (!table) return blocks(e, 70);
+    const alt = 'fit-sizechartv2-table-val-alt', def = 'fit-sizechartv2-table-val-def'; // a line without a number in centimeters, such as EU Size, is the same in both
+    const rows = other => [...table.rows].map(r => [...r.cells].filter(c => !c.classList.contains(other) || !one(r, '.' + alt)).map(c => (/(^|[\s-])recommended-size/.test(attr(c, 'class').replace(/without-recommended-size/g, '')) ? '*' : '') + text(c)));
+    const inch = rows(alt), cm = rows(def);
+    return [
+      { k: 'h', a: text(one(e, '#fit-sizechartv2-table-title')), b: '' }, { k: 'p', a: text(one(e, '#fit-sizechartv2-sizing-types-title')), b: '' },
+      { k: 'table', a: JSON.stringify(inch), b: JSON.stringify(cm) === JSON.stringify(inch) ? '' : JSON.stringify(cm) },
+    ].filter(x => x.a);
+  }
+
   // Everything Amazon puts under the buy box, in its order. Not a list of known names, because every kind of product has other parts.
   const OTHER = /twister|buy|cart|price|delivery|avail|wishlist|accessor|^uss|tellAmazon|compatib|promo|quickView|breadcrumb|SubNav|^sims|Related|review|video|imageBlock|compare|upsell|bundle|badge|holiday|olp|newerVersion|insights|title|sponsored|mobile-ads|AODIngress/i;
-  const NAMES = [[/overview/i, 'Details'], [/specification|techSpecs|detail/i, 'Product specifications'], [/bullets|facts/i, 'About this item'], [/description/i, 'Description'], [/inTheBox/i, "What's in the box"], [/gallery/i, 'Product image gallery']];
+  const NAMES = [[/sizeChart/, 'Size guide'], [/BrandStory/, 'About the Brand'], [/^aplus$/, 'Product Description'], [/overview/i, 'Details'], [/specification|techSpecs|detail/i, 'Product specifications'], [/bullets|facts/i, 'About this item'], [/description/i, 'Description'], [/inTheBox/i, "What's in the box"], [/gallery/i, 'Product image gallery']];
   const FEATURE = '[id$="_feature_div"],[data-feature-name]';
   function sections() {
     const from = one(document, 'form#addToCart') || one(document, '#availability_feature_div') || one(document, '#imageBlock_feature_div');
@@ -403,7 +427,7 @@
       const id = (e.id || attr(e, 'data-feature-name')).replace(/_feature_div.*$/, ''), at = from.compareDocumentPosition(e);
       if (OTHER.test(id) || !(at & 4) || (at & 16) || one(e, FEATURE)) continue;
       if (!done() && !e.nextElementSibling && !(e.parentElement && e.parentElement.nextElementSibling)) break; // still arriving
-      let b = blocks(e, 70);
+      let b = id === 'sizeChart' ? sizes(e) : blocks(e, 70);
       if (/(InfoFeature|TransactionFeature)$/.test(id)) { // ships from, sold by, returns, gift options, payment: one small part together
         if (b.length < 2) continue;
         if (!out.length || out[0].id !== 'seller') out.unshift({ id: 'seller', title: 'Seller, returns and payment', blocks: [] });
@@ -414,7 +438,7 @@
         const names = b.filter(x => x.k === 'p');
         if (names.length % 2 === 0) b = b.filter(x => x.k !== 'p').concat(names.filter((x, n) => n % 2 === 0).map((x, n) => ({ k: 'row', a: x.a, b: names[n * 2 + 1].a })));
       }
-      const title = b.length && b[0].k === 'h' ? b.shift().a : (NAMES.find(n => n[0].test(id)) || ['', ''])[1];
+      const title = b.length && b[0].k === 'h' && !/sizeChart|BrandStory/.test(id) ? b.shift().a : (NAMES.find(n => n[0].test(id)) || ['', ''])[1];
       if (b.length) out.push({ id, title: title || 'More about this product', blocks: b });
     }
     return out;
@@ -600,6 +624,58 @@
     };
   }
 
+  // The delivery lines with what is bold (the day) and what is green (the time that is left): [["FREE delivery ", ""], ["Tuesday, January 5", "b"], ...] for each line.
+  function when() {
+    const box = one(document, '#deliveryBlockMessage'), slots = box ? [...box.querySelectorAll('[id*="-slot-"]')].filter(e => !one(e, '[id*="-slot-"]')) : [];
+    return (slots.length ? slots : box ? [box] : []).map(e => {
+      const out = [];
+      (function walk(n, how) {
+        for (const c of n.childNodes) {
+          if (c.nodeType === 3 && c.data.trim()) {
+            const s = c.data.replace(/\s+/g, ' '), l = out[out.length - 1];
+            if (l && l[1] === how) l[0] += s; else out.push([s, how]);
+          } else if (c.nodeType === 1 && !/^(SCRIPT|STYLE|NOSCRIPT|BUTTON|INPUT|IMG|I)$/.test(c.tagName) && !HIDDEN.test(attr(c, 'class'))) walk(c, /ftCountdown/.test(attr(c, 'class')) ? 'g' : c.classList.contains('a-text-bold') ? 'b' : how);
+        }
+      })(e, '');
+      return out;
+    }).filter(l => l.length);
+  }
+  // What Amazon's own panel says that this link opens. The panel lies in the page, unseen.
+  function behind(e) {
+    for (const a of e ? e.closest('[data-action]').attributes : []) if (/^data-.*sheet$/.test(a.name)) try { return text(document.getElementById(JSON.parse(a.value).preloadDomId)); } catch (x) { /* not a panel */ }
+    return '';
+  }
+  function offer() {
+    const box = one(document, '#mobile_buybox_feature_div') || one(document, '#buybox') || document.body, all = done() ? [...box.querySelectorAll('[data-action] a,[data-action] span,.a-button-text')].filter(e => e.textContent.length < 80) : [];
+    const leaf = all.find(e => /^\s*Shorter shipping distance\s*$/i.test(e.textContent)), late = all.find(e => /^\s*Add to .{3,20} delivery\s*$/i.test(e.textContent)), prime = one(box, '#deliveryBlock_feature_div i[class*="prime"],#primeSavingsUpsellCaption_feature_div i[class*="prime"],#deliveryBlockMessage i[class*="prime"],i.a-icon-prime');
+    return {
+      deal: text(one(document, '#dealBadgeSupportingText')), before: text(one(document, '#corePriceDisplay_mobile_feature_div .apex-basisprice-label')).replace(/:$/, ''),
+      why: text(one(document, '#corePriceDisplay_mobile_feature_div [class*="basisprice-legal-message-popover-content-text"]')).replace(/\s*Learn more$/, ''),
+      keep: text(one(document, '#buyingOptionRipersInlineBadge_feature_div .a-alert-content')), low: (/^.{0,20}\blow(?:est)? price\b.{0,20}$/i.exec(text(one(document, '#delightPricingBadge_feature_div'))) || [''])[0],
+      when: when(), prime: !!prime, fast: prime ? (/^(?:amazon )?prime (Same-Day|Overnight|One-Day|Two-Day|Today|Tomorrow)\b/i.exec(text(prime.parentElement).replace(/^(?!prime)/i, 'prime ')) || ['', ''])[1] : '',
+      leaf: text(leaf), leafSays: behind(leaf), late: text(late), guide: !!one(document, '#sizeChart_feature_div table'), finder: done() && [...document.querySelectorAll('#twister_feature_div ~ * a,#twister_feature_div ~ * span,[id*="fit" i] a,[id*="fit" i] span')].some(e => e.textContent.length < 40 && /^\s*Find your size\s*$/i.test(e.textContent)),
+    };
+  }
+  // How Amazon builds a part of the page we do not know yet: names of its pieces only, never its words. For the log, so that the next version can show it.
+  function shape(e, deep) {
+    const name = e.tagName.toLowerCase() + (e.id ? '#' + e.id : '') + [...e.classList].filter(c => !/^a-(section|spacing|size|color)/.test(c)).slice(0, 3).map(c => '.' + c).join('') + [...e.attributes].filter(a => /^data-(?!csa)/.test(a.name)).slice(0, 4).map(a => '[' + a.name + ']').join('');
+    const below = deep < 7 ? [...e.children].filter(c => !/^(SCRIPT|STYLE)$/.test(c.tagName)).slice(0, 8).map(c => shape(c, deep + 1)).join(',') : '';
+    return name.replace(/\d{3,}|[A-Z0-9]{10,}/g, '#') + (below ? '{' + below + '}' : '');
+  }
+  const UNKNOWN = { history: /^Price history/i, listen: /^Hear the highlights/i, alert: /^Alert me to price/i, low: /^\d+-day low price$/i, late: /^Add to .{3,20} delivery$/i, leaf: /^Shorter shipping distance$/i, finder: /^Find your size$/i };
+  let shapes = null, looks = 0;
+  function newParts() {
+    if (shapes || document.readyState !== 'complete' || performance.now() < 9000) return shapes || undefined;
+    const got = {}, all = [...document.querySelectorAll('a,button,span,h2,h3,h4,h5,div')].filter(e => e.childElementCount < 4 && e.textContent.length < 60);
+    for (const [k, re] of Object.entries(UNKNOWN)) {
+      let e = all.find(x => re.test(x.textContent.trim()));
+      for (let n = 0; e && n < 5 && e.parentElement && e.parentElement.textContent.length < 900; n++) e = e.parentElement;
+      if (e) got[k] = shape(e, 0).slice(0, 2500);
+    }
+    if (Object.keys(got).length || ++looks > 5) shapes = got; // some come only after a while
+    return got;
+  }
+
   function product() {
     const p = one(document, '#corePriceDisplay_mobile_feature_div') || one(document, '#apex_mobile_feature_div') || one(document, '#corePrice_feature_div');
     const rev = one(document, '[href="#averageCustomerReviewsAnchor"]');
@@ -612,7 +688,7 @@
       rating: stars(text(one(rev, '.a-icon-alt'))), reviews: attr(one(rev, '[aria-label$=" Reviews"]'), 'aria-label').replace(/ Reviews$/, ''),
       availability: text(one(document, '#availability')), delivery: text(one(document, '#deliveryBlockMessage')), photos: photos(),
       choices: choices(), badge: /Amazon's Choice/.test(text(one(document, '#acBadge_feature_div'))) ? "Amazon's Choice" : '', ...under(),
-      ...buying(), others: rivals(), sellers: sellers(), top: !!form && (done() || !!form.nextElementSibling || !!(form.parentElement && form.parentElement.nextElementSibling)),
+      ...buying(), offer: offer(), shapes: newParts(), others: rivals(), sellers: sellers(), top: !!form && (done() || !!form.nextElementSibling || !!(form.parentElement && form.parentElement.nextElementSibling)),
     };
   }
 
@@ -917,6 +993,8 @@
     if (nav && nav.responseStatus >= 400) o.status = nav.responseStatus; // Amazon answered with an error page
     if (n && /^\s*\d+/.test(n.textContent)) o.count = parseInt(n.textContent, 10);
     if (greet) { o.signedIn = !greet.classList.contains('nav-show-sign-in'); if (o.signedIn) o.hello = text(greet).replace(/^Hello,? |[\s›]+$/g, "").slice(0, 30); if (!o.signedIn) o.signInUrl = greet.href; }
+    const to = /Deliver(?:ing)? to\s+(.+?)(?:\s*[-\u2013]\s*Update.*|\s*\u2335.*)?$/.exec(text(one(document, '#glow-ingress-single-line,#glow-ingress-line2')));
+    if (to) o.to = to[1].trim().slice(0, 60);
     if (done() && robot()) o.robot = true;
     else if (t === 'search') Object.assign(o, search());
     else if (t === 'product') Object.assign(o, product());
@@ -984,6 +1062,21 @@
       }
       send({ t: 'photo', things });
     })().catch(e => send({ t: 'photo', things: [], fail: String(e).slice(0, 120) }));
+    return 'ok';
+  };
+
+  // The person typed a ZIP code: tell Amazon with the two requests its own "Choose your location" window makes (first the window with its key, then the change).
+  window.fastPlace = zip => {
+    const key = attr(one(document, '#glowValidationToken'), 'value'), at = '/portal-migration/hz/glow/', head = k => ({ 'anti-csrftoken-a2z': k, 'X-Requested-With': 'XMLHttpRequest' });
+    if (!key || !/^\d{5}$/.test(zip)) return '';
+    (async () => {
+      const box = await fetch(at + 'get-rendered-address-selections?deviceType=mobile&pageType=SearchAW&storeContext=NoStoreName&actionSource=mobile-web-subnav', { headers: head(key) });
+      const own = /CSRF_TOKEN\s*:\s*"([^"]+)"/.exec(await box.text());
+      if (!own) throw new Error('no key in the window, ' + box.status);
+      const got = await fetch(at + 'address-change?actionSource=glow', { method: 'POST', headers: { ...head(own[1]), 'Content-Type': 'application/json' }, body: JSON.stringify({ locationType: 'LOCATION_INPUT', zipCode: zip, deviceType: 'mobileWeb', storeContext: 'NoStoreName', pageType: 'SearchAW', actionSource: 'glow' }) });
+      const say = await got.json(), to = say.address || {};
+      send({ t: 'place', ok: !!say.successful && !!say.isValidAddress, to: [to.city, to.zipCode].filter(Boolean).join(' ') });
+    })().catch(e => send({ t: 'place', ok: false, fail: String(e).slice(0, 80) }));
     return 'ok';
   };
 

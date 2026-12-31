@@ -120,6 +120,7 @@ internal object Look {
 // Line drawings in a field of 24 x 24, after Amazon's own icons.
 internal const val SEARCH = "M10 3.5a6.5 6.5 0 1 0 .01 0ZM15 15L21 21"
 internal const val BACK = "M21 12H4M11 4.5L3.5 12L11 19.5"
+internal const val PIN = "M12 21.5C8 16.5 5.5 13.2 5.5 9.8a6.5 6.5 0 0 1 13 0C18.5 13.2 16 16.5 12 21.5ZM9.6 9.8a2.4 2.4 0 1 0 4.8 0a2.4 2.4 0 1 0 -4.8 0"
 internal const val MIC = "M12 3a3.5 3.5 0 0 1 3.5 3.5V11a3.5 3.5 0 0 1 -7 0V6.5A3.5 3.5 0 0 1 12 3ZM5 10.5a7 7 0 0 0 14 0M12 17.5V21"
 internal const val HOUSE = "M3 10.5L12 3.5L21 10.5V20L15 21V14.5H9V21L3 20Z"
 internal const val PERSON = "M12 3a4.7 4.7 0 1 0 .01 0ZM8 13.5H16C18.5 13.5 19.6 15.5 20 20C15 22 9 22 4 20C4.4 15.5 5.5 13.5 8 13.5Z"
@@ -131,6 +132,8 @@ internal const val DOWN = "M5 9L12 16L19 9"
 internal const val RIGHT = "M9 5L16 12L9 19"
 internal const val UP = "M5 15L12 8L19 15"
 internal const val CROSS = "M5 5L19 19M19 5L5 19"
+internal const val HEART = "M12 20.5C5.2 15.2 2.5 12 2.5 8.4A5 5 0 0 1 12 6A5 5 0 0 1 21.5 8.4C21.5 12 18.8 15.2 12 20.5Z"
+internal const val LEAF = "M3 21C4.5 18.5 6 17 8 15.5M6.5 17.5C4 11 8 4.5 20.5 3C21.5 12.5 16 19.5 6.5 17.5ZM8 15.5C10.5 13 12.5 11 15 9"
 internal const val CLOCK = "M4.5 7.5A9 9 0 1 1 3 12M3.5 3.5V8.5H8.5M12 7.5V12.5L15.5 14.5"
 internal const val CAMERA = "M13.5 4H6.5A3 3 0 0 0 3.5 7V17.5A3 3 0 0 0 6.5 20.5H17.5A3 3 0 0 0 20.5 17.5V11M8.3 12.5a3.7 3.7 0 1 0 7.4 0a3.7 3.7 0 1 0 -7.4 0" // with SPARK in its open corner
 internal const val SPARK = "M19.3 1L20.6 4.2L23.8 5.5L20.6 6.8L19.3 10L18 6.8L14.8 5.5L18 4.2Z" // star with four points
@@ -167,13 +170,13 @@ internal fun Modifier.wood(there: () -> Float = { 1f }) = drawBehind {
 }
 
 /**
- * Behind the search field: wood. On the home page nothing at all, so the page is seen all round the field; while it is moved towards its end a
- * thin white veil, through which it still shines (video "home bar", frames 45-74 and 134-492).
+ * Behind the search field: wood. On the home page its own coloured top; as soon as that has gone, or the page is moved towards its end, a thin white
+ * veil, through which the page still shines. It stays while the page is moved back up, so that nothing runs through the clock and the field.
  */
 @Composable
 internal fun Modifier.ground(s: Shop): Modifier {
     val oak = animateFloatAsState(if (s.top == Page.Home) 0f else 1f, glide(240), label = "wood")
-    val veil = animateFloatAsState(if (s.top == Page.Home && s.homeDown) .87f else 0f, glide(170), label = "veil")
+    val veil = animateFloatAsState(if (s.top == Page.Home && (s.homeDown || s.homeAway)) .87f else 0f, glide(170), label = "veil")
     return wood { oak.value }.drawBehind { if (veil.value > 0f) drawRect(Color.White, alpha = veil.value) }
 }
 
@@ -214,6 +217,12 @@ internal fun TopBar(s: Shop) {
                 }
                 Microphone { s.search(it) }
             } }
+        }
+        Shown(s.top == Page.Home, enter = fadeIn(glide(200)) + expandHorizontally(glide(200)), exit = fadeOut(glide(140)) + shrinkHorizontally(glide(200))) { // white and round, with a pin
+            Box(Modifier.padding(start = 8.dp).size(44.dp).clickable(role = Role.Button) {
+                s.placeNote = ""
+                s.placing = true
+            }.semantics { contentDescription = "Choose your location" }.background(Color.White, CircleShape).border(1.dp, Color(0xFF6D7F83), CircleShape), Alignment.Center) { Drawn(PIN, 22.dp) }
         }
     }
 }
