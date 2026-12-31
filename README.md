@@ -14,7 +14,9 @@ checking out happen on Amazon's own page inside the app.
 - Choose the quantity, or compare what other sellers ask, and add from any of them
 - Today's Deals with groups and categories, Best Sellers and New Releases
 - Brand stores with their whole menu
-- Cart: change quantities, delete, go to checkout
+- The home page with its big pictures, films and offers; "Shop all" pages open as a list with filters
+- Cart: tick what you want to buy, select or deselect all, change quantities, save for later, send as a gift, go to checkout
+- Lists, Buy Again and Keep shopping for, one tap from the cart
 - Everything moves: photos fly from the list into the product page, panels roll open and closed
 
 ## Privacy
@@ -35,5 +37,5 @@ The APK in `app/build/outputs/apk/release/` is unsigned; sign it with `apksigner
 ## Where things are
 - `app/src/main/assets/engine.js` reads Amazon's page and presses its buttons
 - `Engine.kt` one unseen page, `Shop.kt` what the app knows and does
-- `Screens.kt`, `Pages.kt`, `ProductPage.kt`, `Sellers.kt`, `Store.kt`, `Menu.kt`, `Filters.kt`, `Lens.kt`, `Viewer.kt` what you see
+- `Screens.kt`, `Home.kt`, `Pages.kt`, `Cart.kt`, `ProductPage.kt`, `Sellers.kt`, `Store.kt`, `Menu.kt`, `Filters.kt`, `Lens.kt`, `Viewer.kt` what you see
 - `Motion.kt` all movement

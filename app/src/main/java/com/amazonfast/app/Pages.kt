@@ -18,6 +18,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -27,6 +28,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -64,14 +66,12 @@ import kotlinx.coroutines.withContext
 
 // Home, search with suggestions, results and You, laid out like Amazon's own app.
 
-private const val ARROW = "M4 12H20M13 5L20 12L13 19"
-
 /** Big heading with an arrow at the right that leads to all of it. */
 @Composable
 internal fun Head(name: String, tap: (() -> Unit)? = null) {
     Row(Modifier.fillMaxWidth().then(if (tap != null) Modifier.clickable(role = Role.Button, onClick = tap) else Modifier).padding(horizontal = 14.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         T(name, 21.sp, bold = true, m = Modifier.weight(1f))
-        if (tap != null) Drawn(ARROW, 24.dp)
+        if (tap != null) Drawn(RIGHT, 21.dp)
     }
 }
 
@@ -85,18 +85,22 @@ private val SHOPS = listOf( // addresses that stand on Amazon's own home page
     Triple("Haul", "/haul/store", 0xFF0F9D0A), Triple("New Releases", "/gp/new-releases/", 0xFF232F3E), Triple("Outlet", "/outlet", 0xFF7A3FF2),
 )
 
-/** The shop buttons under the search field. They float over the page and slip behind the field while it is moved towards its end. */
+/** The shop buttons under the search field: six in colour, then the other links that Amazon's page has in that row today. They float over the page and slip behind the field while it is moved towards its end. */
 @Composable
 internal fun Shops(s: Shop) {
+    val more = remember(s.shops) {
+        fun path(u: String) = u.substringAfter("amazon.com").substringBefore("?").trimEnd('/')
+        s.shops.filter { l -> SHOPS.none { path(it.second) == path(l.url) } }.map { Triple(it.name, it.url, 0xFF37475A) }
+    }
     LazyRow(Modifier.fillMaxWidth(), contentPadding = PaddingValues(10.dp, 8.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-        items(SHOPS) { (name, url, color) ->
+        items(SHOPS + more) { (name, url, color) ->
             Box(Modifier.height(34.dp).clickable(role = Role.Button) { s.follow(url, name) }.shadow(3.dp, RoundedCornerShape(9.dp)).background(Color(color)).padding(horizontal = 12.dp), Alignment.Center) { T(name, 15.sp, Color.White, true, 1) }
         }
     }
 }
 
 /** Average colour of the upper edge of a picture, read from a very small copy of it. */
-private suspend fun tintOf(ctx: Context, url: String): Color? = withContext(Dispatchers.Default) {
+internal suspend fun tintOf(ctx: Context, url: String): Color? = withContext(Dispatchers.Default) {
     val got = SingletonImageLoader.get(ctx).execute(ImageRequest.Builder(ctx).data(url).size(32).allowHardware(false).memoryCacheKey("tint $url").build())
     val b = (got as? SuccessResult)?.image?.toBitmap() ?: return@withContext null
     val high = (b.height / 6).coerceAtLeast(1)
@@ -112,28 +116,30 @@ internal fun HomePage(s: Shop) {
     val cards = s.cards
     val big = remember(cards) { cards.orEmpty().filter { it.big } }
     val small = remember(cards) { cards.orEmpty().filter { !it.big } }
-    val row = rememberLazyListState()
+    val row = rememberSaveable(big.isEmpty(), saver = LazyListState.Saver) { LazyListState(if (big.size > 1) big.size * 3 else 0) } // three rounds in, so that it can be swiped both ways
     val half = with(LocalDensity.current) { 122.dp.toPx() }
-    val now by remember(big) { derivedStateOf { big.getOrNull(row.firstVisibleItemIndex + if (row.firstVisibleItemScrollOffset > half) 1 else 0)?.items?.get(0)?.photo ?: "" } }
+    val now by remember(big, row) { derivedStateOf { big.round(row.firstVisibleItemIndex + if (row.firstVisibleItemScrollOffset > half) 1 else 0) } }
     val ctx = LocalContext.current
-    LaunchedEffect(now) { if (now.isNotEmpty()) tintOf(ctx, now)?.let { s.tint = it } }
+    val face = now?.face ?: ""
+    LaunchedEffect(face) { if (face.isNotEmpty()) tintOf(ctx, face)?.let { s.tint = it } }
     val down by remember { derivedStateOf { (list.firstVisibleItemIndex > 0 || list.firstVisibleItemScrollOffset > 12) && !list.lastScrolledBackward } }
     LaunchedEffect(down) { s.homeDown = down }
+    val end by remember { derivedStateOf { list.layoutInfo.let { at -> if ((at.visibleItemsInfo.lastOrNull()?.index ?: 0) >= at.totalItemsCount - 3) at.totalItemsCount else 0 } } } // near the end: how many there are, so that it asks again when more have come
+    LaunchedEffect(end, small.size) { if (end > 0 && small.isNotEmpty()) s.homeSeen() }
+    val far by remember(big, row) { derivedStateOf { big.isNotEmpty() && (row.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) % big.size >= big.size - 2 } }
+    LaunchedEffect(far, big.size) { if (far) s.bigSeen(big.size) }
     LazyColumn(Modifier.fillMaxSize(), list, contentPadding = PaddingValues(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
         item("top") { Box(Modifier.fillMaxWidth().height(barHigh() + 50.dp).homeTop(s)) } // bar and shop buttons float over it
         if (s.homeNote.isNotEmpty()) item("failed") { Box(move().padding(horizontal = 14.dp)) { Failed("HOME FAILED", s.homeNote, { s.homeFallback() }) { s.reloadHome() } } }
-        if (big.isNotEmpty()) item("big") {
-            LazyRow(Modifier.appear(), row, contentPadding = PaddingValues(horizontal = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(big, { it.items[0].photo }) { c -> BigPicture(c) { s.follow(c.items[0].url, c.title) } }
-            }
-        }
+        if (big.isNotEmpty()) item("big") { BigRow(s, big, row, now) }
         if (cards != null && s.signedIn == false) item("sign in") {
             Column(move().padding(horizontal = 14.dp), Arrangement.spacedBy(10.dp)) {
                 T("Sign in for the best experience", 21.sp, bold = true)
                 YellowButton("Sign in securely") { s.signIn() }
+                if (s.joinUrl.isNotEmpty()) T("Create an account", 15.sp, Teal, m = Modifier.clickable(role = Role.Button) { s.join() }.padding(vertical = 4.dp))
             }
         }
-        items(small, { "${it.title} ${it.items[0].photo}" }) { c -> Box(move()) { PictureCard(c) { url, name -> s.follow(url, name) } } }
+        items(small, { it.key }) { c -> Box(move()) { Section(c) { url, name -> s.follow(url, name) } } }
         if (cards == null && s.homeNote.isEmpty()) item("waiting") {
             Column(move().breathe().padding(horizontal = 14.dp), Arrangement.spacedBy(14.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { repeat(2) { Block(245.dp, 330.dp, 14.dp) } }
@@ -144,46 +150,30 @@ internal fun HomePage(s: Shop) {
     }
 }
 
-/** Tall picture with its words on it, 245 wide. */
+/** The pictures of a section: one large, up to four in a square, more than that to swipe through. All in the shape that Amazon gave the first. */
 @Composable
-private fun BigPicture(c: Card, tap: () -> Unit) {
-    val url = c.items[0].photo
-    val ctx = LocalContext.current
-    var wide by remember(url) { mutableStateOf(false) } // a small lying picture, a logo for example: shown whole on its own colour, never blown up
-    val ground by produceState(Pale, url) { tintOf(ctx, url)?.let { value = it } }
-    val color = if (if (wide) ground.luminance() < .45f else c.light) Color.White else Ink
-    Box(Modifier.size(245.dp, 330.dp).clickable(onClick = tap).clip(RoundedCornerShape(14.dp)).background(if (wide) ground else Pale)) {
-        Photo(url, if (wide) Modifier.align(Alignment.Center).fillMaxWidth().padding(16.dp) else Modifier.fillMaxSize(), scale = if (wide) ContentScale.Fit else ContentScale.Crop) { wide = it > 1.15f }
-        Column(Modifier.padding(14.dp, 12.dp)) {
-            T(c.title, 26.sp, color, true, 3)
-            T(c.sub, 15.sp, color, lines = 2)
-        }
-    }
-}
-
-/** A heading and pictures under it: four in a square, more than that to swipe through. */
-@Composable
-private fun PictureCard(c: Card, go: (String, String) -> Unit) {
+internal fun Tiles(c: Card, go: (String, String) -> Unit) {
+    val shape = c.items[0].shape.coerceIn(.6f, 3f)
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (c.title.isNotEmpty()) Head(c.title, if (c.url.isNotEmpty()) ({ go(c.url, c.title) }) else null)
-        if (c.ad) T("Sponsored", 12.sp, Grey, m = Modifier.padding(horizontal = 14.dp))
         if (c.items.size <= 4) {
             c.items.chunked(2).forEach { two ->
                 Row(Modifier.padding(horizontal = 14.dp), Arrangement.spacedBy(8.dp)) {
-                    two.forEach { WayTile(it, Modifier.weight(1f)) { go(it.url, it.name.ifEmpty { c.title }) } }
+                    two.forEach { WayTile(it, shape, Modifier.weight(1f)) { go(it.url, it.name.ifEmpty { c.title }) } }
                     if (two.size == 1 && c.items.size > 1) Spacer(Modifier.weight(1f))
                 }
             }
         } else LazyRow(contentPadding = PaddingValues(horizontal = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(c.items, { it.photo }) { WayTile(it, Modifier.width(140.dp)) { go(it.url, it.name.ifEmpty { c.title }) } }
+            items(c.items, { it.photo }) { WayTile(it, shape, Modifier.width(140.dp)) { go(it.url, it.name.ifEmpty { c.title }) } }
         }
     }
 }
 
 @Composable
-private fun WayTile(w: Way, m: Modifier, tap: () -> Unit) {
+private fun WayTile(w: Way, shape: Float, m: Modifier, tap: () -> Unit) {
     Column(m.clickable(onClick = tap), Arrangement.spacedBy(4.dp)) {
-        Photo(w.photo, Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(12.dp)).background(Pale))
+        Photo(w.photo, Modifier.fillMaxWidth().aspectRatio(shape).clip(RoundedCornerShape(12.dp)).background(Pale))
+        if (w.off.isNotEmpty()) T(w.off, 12.sp, Color.White, true, 1, Modifier.background(Color(0xFFCC0C39), RoundedCornerShape(3.dp)).padding(6.dp, 3.dp))
+        if (w.sub.isNotEmpty()) T(w.sub, 12.sp, Grey, lines = 1)
         if (w.name.isNotEmpty()) T(w.name, 14.sp, lines = 2)
         if (w.price.isNotEmpty()) Price(w.price, 18.sp, 11.sp)
     }
@@ -244,7 +234,7 @@ internal fun Results(s: Shop, r: Listing) {
     }
     // A list holds on to its first row by key. While it is empty that is the row of grey blocks, so the products would come in above the screen.
     val first = rows.firstOrNull()?.first()?.asin ?: ""
-    val ideas = r.ideas.isNotEmpty()
+    val ideas = r.ideas.isNotEmpty() to (r.film != null)
     val before = remember { arrayOf<Any>(first, ideas) } // coming back from a product the list is there already and stays where it was
     SideEffect {
         if (before[0] != first || before[1] != ideas) {
@@ -285,6 +275,7 @@ internal fun Results(s: Shop, r: Listing) {
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
         LazyColumn(Modifier.fillMaxSize(), list, contentPadding = PaddingValues(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            r.film?.let { f -> item("film") { FilmAd(s, f, move()) } }
             if (r.ideas.isNotEmpty()) item("ideas") {
                 LazyRow(Modifier.appear().padding(vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(r.ideas, { it.name }) { f -> Box(Modifier.height(38.dp).widthIn(min = 70.dp).clickable(role = Role.Button) { s.go(f.url) }.background(Color(0xFFF6F7F7), RoundedCornerShape(9.dp)).padding(horizontal = 13.dp), Alignment.Center) { T(f.name, 14.sp) } }

@@ -40,8 +40,16 @@ data class Block2(val kind: String, val title: String, val url: String, val spot
 /** A brand's store page or a best seller list. `menu` = all its pages as a tree, `you` = address of the tab "For You", `left` = places Amazon fills only when they come into view. */
 data class Shelves(val title: String, val brand: String, val hero: String, val heroShape: Float, val menu: Filter?, val you: String, val parts: List<Block2>, val left: Int, val done: Boolean, val tabs: List<Filter> = emptyList()) // tabs = the groups of the deals page
 /** One picture on the home page that leads somewhere, and the card it stands in; `big` = the tall pictures at the top. */
-data class Way(val name: String, val url: String, val photo: String, val price: String)
-data class Card(val big: Boolean, val title: String, val sub: String, val light: Boolean, val url: String, val ad: Boolean, val items: List<Way>)
+/** One thing to tap in a section of the home page. `shape` = width : height of its picture, `off` = "25% off", `light` = its words are white. */
+data class Way(val name: String, val url: String, val photo: String, val price: String, val sub: String = "", val off: String = "", val shape: Float = 1f, val light: Boolean = false)
+/** One section of the home page, told by what is in it (Home.kt draws it). `sign` = small picture such as "Join Prime", `ends` = when a countdown is over. */
+data class Card(
+    val big: Boolean, val title: String, val sub: String, val light: Boolean, val url: String, val ad: Boolean, val items: List<Way>,
+    val photo: String = "", val sign: String = "", val film: String = "", val note: String = "", val ground: String = "", val ends: Long = 0, val foot: Way? = null, val under: String = "",
+) {
+    val face get() = photo.ifEmpty { ground }
+    val key = "$title ${photo.ifEmpty { items.firstOrNull()?.run { photo.ifEmpty { url } } ?: url }}"
+}
 /** A round button above the results; `options` empty = one tap does it. */
 data class Filter(val name: String, val url: String, val on: Boolean, val options: List<Filter>)
 /** One thing Amazon recognised in a photo: where (0..1 of width and height) and the products that look like it, best first. */
@@ -103,8 +111,20 @@ data class Topic(val name: String, val count: String, val mood: String)
 data class Review(val name: String, val stars: String, val title: String, val date: String, val body: String, val verified: Boolean, val photos: List<String>)
 /** `signIn` = Amazon shows the single reviews only after signing in. */
 data class Opinions(val signIn: Boolean,val rating: String, val total: String, val say: String, val topics: List<Topic>, val bars: List<Pair<String, Int>>, val list: List<Review>)
-data class CartItem(val id: String, val asin: String, val title: String, val price: String, val quantity: String, val photo: String)
-data class Cart(val items: List<CartItem>, val subtotal: String, val checkout: Boolean)
+/** One line of the cart with all that Amazon writes there. `was` = "Typical price: $23.98", `day` = the bold part of `delivery`, `few` = the stock line is a warning, `tick` = its tick box (null = it has none). */
+data class CartItem(
+    val id: String, val asin: String, val title: String, val price: String, val quantity: String, val photo: String,
+    val facts: List<String> = emptyList(), val deal: String = "", val off: String = "", val was: String = "", val unit: String = "", val prime: Boolean = false, val delivery: String = "", val day: String = "",
+    val returns: String = "", val stock: String = "", val few: Boolean = false, val options: List<String> = emptyList(), val save: Boolean = false, val tick: Boolean? = null,
+    val group: String = "", val by: String = "",
+)
+/** A heading between the products when the cart is sorted by category or delivery. `on` = its tick box, which stands for all products under it (null = it has none). */
+data class CartGroup(val id: String, val name: String, val count: String, val on: Boolean?)
+/** `gift` = the tick at "Send as a gift" (null = not offered), `hint` = what is missing for free delivery, `more` = rows of other products under the cart. */
+data class Cart(val items: List<CartItem>, val subtotal: String, val checkout: Boolean, val saved: List<CartItem> = emptyList(), val gift: Boolean? = null, val hint: String = "", val more: List<Others> = emptyList(),
+    val select: String = "", val sorts: List<Filter> = emptyList(), val groups: List<CartGroup> = emptyList(), val notes: List<String> = emptyList(), val buying: Int? = null, // buying = how many things are ticked, if not all of them are; select = "all" or "none": what Amazon's link does now; sorts = the ways to sort
+)
+internal const val GIFT = "gift" // stands in `busy` while Amazon notes the gift tick
 
 /** Which screen is on top. Every one put on the stack is one Back. */
 sealed class Page(val key: String) {
@@ -121,7 +141,11 @@ sealed class Page(val key: String) {
 }
 
 /** One list of results with all that belongs to it. Every results page on the stack has its own, so a brand's list on top of a product leaves the list below as it was. */
+/** A film ad over the results: silent until the person wants the sound, with the product it is for. */
+data class AdFilm(val url: String, val photo: String, val sound: Boolean, val item: Item)
+
 class Listing(val n: Int) {
+    var film by mutableStateOf<AdFilm?>(null)
     var query by mutableStateOf("")
     var label by mutableStateOf("") // stands in the search field instead of the words, after a photo search
     val items = mutableStateListOf<Item>()
@@ -145,6 +169,8 @@ class Listing(val n: Int) {
     var next = ""
     var pageNo = 1
     var firstSeen = false
+    var shopAll = false // one of Amazon's "Shop all" pages: other filter addresses, and more products come by moving the page down
+    var stuck = 0 // how often moving down brought nothing
 }
 
 private const val HOME = "https://www.amazon.com"
@@ -170,6 +196,10 @@ private fun choices(url: String): Set<String> {
 private fun leaves(all: List<Filter>): List<Filter> = all.flatMap { if (it.options.isEmpty()) listOf(it) else leaves(it.options) }
 private fun Filter.parts() = url.split("\n")
 private val PAGE_ID = Regex("page/([0-9A-Fa-f-]{36})")
+private val BROWSE = Regex("^(/[^/]+)?/b(/|$)") // "Shop all ..." pages: mostly a list of products like search results, sometimes only pictures
+private const val MORE = "#more"
+/** Keep shopping for, Lists, Buy Again: the person's own pages beside the cart, drawn by the store screen under the cart's tabs. */
+internal val MINE = Regex("^/mh(/|$)|^/hz/wishlist(/|$)|^/(gp/)?buyagain(/|$)")
 private val SHELF = Regex("^/stores/.*page/|^/gp/(bestsellers|new-releases|movers-and-shakers|most-wished-for|most-gifted)(/|$)|/zgbs(/|$)|^/(gp/goldbox|goldbox|deals|events|coupons)(/|$)")
 /** Two addresses of the same store page: Amazon writes it with and without the brand's name. */
 internal fun samePage(a: String, b: String) = PAGE_ID.find(a)?.groupValues?.get(1).let { if (it != null) it == PAGE_ID.find(b)?.groupValues?.get(1) else a.trimEnd('/') == b.trimEnd('/') }
@@ -177,6 +207,7 @@ private const val CART = "$HOME/gp/aw/c"
 private const val ORDERS = "$HOME/gp/css/order-history"
 private val LINK = Regex("amazon\\.com/.*(?:dp|gp/product|gp/aw/d)/([A-Z0-9]{10})|^(B0[A-Z0-9]{8})$")
 private fun JSONArray?.objects(): List<JSONObject> = if (this == null) emptyList() else (0 until length()).map { getJSONObject(it) }
+private fun JSONObject.words(name: String) = optJSONArray(name).let { a -> List(a?.length() ?: 0) { a!!.optString(it) } }
 private fun JSONObject.dots() = optJSONArray("dots").objects().map { Dot(it.optString("c"), it.optString("name"), it.optString("asin"), it.optString("photo"), it.optBoolean("on")) }
 private fun JSONArray?.strings(): List<String> = if (this == null) emptyList() else (0 until length()).map { getString(it) }
 
@@ -219,6 +250,9 @@ class Shop(private val kept: SharedPreferences, make: (String, (Engine, JSONObje
         private set
 
     var cards by mutableStateOf<List<Card>?>(null) // the home page
+    var shops by mutableStateOf<List<Way>>(emptyList()) // the row of links at its top
+    var joinUrl by mutableStateOf("") // "Create an account"
+    private var homeLeft = ""
         private set
     var homeNote by mutableStateOf("")
         private set
@@ -353,6 +387,7 @@ class Shop(private val kept: SharedPreferences, make: (String, (Engine, JSONObje
         nothing = false
         query = Uri.parse(url).getQueryParameter("k") ?: query
         items.clear()
+        list.film = null
         next = ""
         pageNo = 1
         note = ""
@@ -392,7 +427,7 @@ class Shop(private val kept: SharedPreferences, make: (String, (Engine, JSONObje
         val parts = f.parts()
         val key = parts.last().substringBefore(':')
         list.marks = if (isOn(f)) list.marks - parts.toSet() else {
-            val out = if (key == "n") leaves(group).flatMap { it.parts() }.toSet() else if (key in ONE) list.marks.filter { it.startsWith("$key:") }.toSet() else emptySet()
+            val out = if (list.shopAll) (if (parts.last().endsWith("|false")) list.marks.filter { it.startsWith("$key:") }.toSet() else emptySet()) else if (key == "n") leaves(group).flatMap { it.parts() }.toSet() else if (key in ONE) list.marks.filter { it.startsWith("$key:") }.toSet() else emptySet()
             list.marks - out + parts
         }
     }
@@ -417,7 +452,20 @@ class Shop(private val kept: SharedPreferences, make: (String, (Engine, JSONObje
         list.marks = list.done
     }
 
+    /** A "Shop all" address with these choices. A mark is written by engine.js as "group:value|kind of group|kind of value|several allowed". */
+    private fun shopAddress(): String {
+        val u = Uri.parse(asked)
+        val chosen = JSONArray()
+        list.marks.forEach { m ->
+            val rest = m.substringAfter(':').split('|')
+            if (rest.size >= 4) chosen.put(JSONObject().put("rid", m.substringBefore(':')).put("ridType", rest[rest.size - 3]).put("value", rest.dropLast(3).joinToString("|")).put("type", rest[rest.size - 2]))
+        }
+        val own = u.queryParameterNames.filter { it != "enabledRefinements" && it != "_encoding" && !it.startsWith("pf_rd") && !it.startsWith("pd_rd") }.map { "$it=" + Uri.encode(u.getQueryParameter(it) ?: "") }
+        return HOME + (u.path ?: "/b/") + "?" + (listOf("_encoding=UTF8") + own + ("enabledRefinements=" + Uri.encode(chosen.toString()))).joinToString("&")
+    }
+
     private fun address(): String {
+        if (list.shopAll) return shopAddress()
         val from = Uri.parse(list.form.ifEmpty { asked })
         val all = list.extra + list.marks
         val query = ArrayList<String>()
@@ -528,7 +576,8 @@ class Shop(private val kept: SharedPreferences, make: (String, (Engine, JSONObje
             asin != null -> open(asin)
             path.trimEnd('/') == "/s" -> go(whole, true, if (u.getQueryParameter("k") == null) name else "", over = true)
             path.isNotEmpty() && u.getQueryParameter("field-lbr_brands_browse-bin") != null -> go(whole, true, name.ifEmpty { "Brand" })
-            SHELF.containsMatchIn(path) -> visit(whole, name)
+            SHELF.containsMatchIn(path) || MINE.containsMatchIn(path) -> visit(whole, name)
+            BROWSE.containsMatchIn(path) -> go(whole, true, name.ifEmpty { "Shop all" })
             else -> page(name.ifEmpty { "Amazon" }, whole)
         }
     }
@@ -556,6 +605,20 @@ class Shop(private val kept: SharedPreferences, make: (String, (Engine, JSONObje
         stack[stack.lastIndex] = Page.Store(url, now.name, now.n)
         if (shelves[url]?.done != true) fetchShelf(url)
     }
+
+    /** One of the tabs over the cart. They take each other's place, so that Back leads to where the person came from. */
+    fun cartTab(name: String, path: String) {
+        if (path.isEmpty()) {
+            if (stack.size > 1 && stack[stack.lastIndex - 1] == Page.InCart) stack.removeAt(stack.lastIndex) else openCart()
+            return
+        }
+        val url = HOME + path
+        closeStoreParts()
+        if (isMine(top)) stack[stack.lastIndex] = Page.Store(url, name, opened++) else stack.add(Page.Store(url, name, opened++))
+        if (path.startsWith("/mh") || signedIn != false) fetchShelf(url)
+    }
+
+    fun isMine(p: Page) = p is Page.Store && MINE.containsMatchIn(Uri.parse(p.url).path ?: "")
 
     private fun closeStoreParts() {
         storeMenu = false
@@ -774,6 +837,15 @@ class Shop(private val kept: SharedPreferences, make: (String, (Engine, JSONObje
         lensNote = "The barcode window of Google Play services did not open. It is fetched on first use, so try once more in a minute."
     }
 
+    /** The person is near the end of what our home page has: let Amazon's page go on. `big` = the same for the row of big pictures. */
+    fun homeSeen() {
+        if (kindOf(front) == "home" && (top as? Page.Web)?.engine !== front) front.reveal(1f)
+    }
+
+    fun bigSeen(n: Int) {
+        if (kindOf(front) == "home" && (top as? Page.Web)?.engine !== front) front.swipe(n)
+    }
+
     fun reloadHome() {
         homeNote = ""
         front.load("$HOME/")
@@ -781,6 +853,20 @@ class Shop(private val kept: SharedPreferences, make: (String, (Engine, JSONObje
 
     fun more() {
         if (searching || next.isEmpty()) return
+        if (next == MORE) { // the page fetches them itself when it is moved down
+            val at = list
+            val had = items.size
+            next = ""
+            searching = true
+            results.reveal(1f)
+            main.postDelayed({
+                if (list === at && searching && items.size == had) {
+                    at.stuck++
+                    searching = false
+                }
+            }, 9000)
+            return
+        }
         val url = next
         next = ""
         searching = true
@@ -1002,6 +1088,7 @@ class Shop(private val kept: SharedPreferences, make: (String, (Engine, JSONObje
                         amounts.remove(asin)
                         busy = ""
                         added = asin
+                        out -= asin // just added: to be bought
                         if (kindOf(detail) != "product") wanted = "" // the page moved on, so the next add loads it again
                         loadCart()
                     }
@@ -1012,34 +1099,104 @@ class Shop(private val kept: SharedPreferences, make: (String, (Engine, JSONObje
     }
 
     fun change(line: CartItem, what: String) {
+        if (what == "tick" && ownTicks) return untick(if (line.asin in out) out - line.asin else out + line.asin)
+        if (what == "back") out -= line.asin // moved to the cart again: to be bought
+        press(line.id, what)
+    }
+
+    // ---- our own tick boxes ----
+    // Amazon's cart page does not always have tick boxes and "Select all". Then we keep them here: `out` holds the products without a tick. Amazon's checkout
+    // always takes the whole cart, so checkout() first moves those to "Saved for later" with Amazon's own button.
+    private var out = emptySet<String>() // by product and not by line: a line may get another number when the cart loads again
+    private var ownTicks = false
+    private var sent: Cart? = null // the cart as Amazon sent it
+
+    private fun untick(now: Set<String>) {
         if (busy.isNotEmpty()) return
-        busy = line.id
+        out = now
         cartNote = ""
-        fun lines() = cart?.items?.map { it.id to it.quantity }
+        cart = sent?.let(::ticked)
+    }
+
+    private fun ticked(c: Cart): Cart {
+        ownTicks = c.items.isNotEmpty() && c.select.isEmpty() && c.items.all { it.tick == null }
+        if (!ownTicks) return c
+        val lines = c.items.map { it.copy(tick = it.asin !in out) }
+        val take = lines.filter { it.tick == true }
+        if (take.size == lines.size) return c.copy(items = lines, select = "none")
+        val cents = take.map { i -> Regex("^\\$([\\d,]+)\\.(\\d\\d)$").find(i.price)?.let { (it.groupValues[1].replace(",", "") + it.groupValues[2]).toLong() * (i.quantity.toIntOrNull() ?: return@let null) } }
+        return c.copy(
+            items = lines, select = "all", hint = "", buying = take.sumOf { it.quantity.toIntOrNull() ?: 1 }, // Amazon's hint and sum are about the whole cart
+            subtotal = if (null in cents) "" else String.format(java.util.Locale.US, "$%,.2f", cents.sumOf { it ?: 0L } / 100.0),
+        )
+    }
+
+    /** Moves the products without a tick to "Saved for later", one after the other, then goes on to checkout. Stops if anything is not as expected. */
+    private fun setAside(keep: Set<String>) {
+        val lines = cart?.items ?: return
+        val next = lines.firstOrNull { it.asin in out }
+        if (next != null) {
+            press(next.id, "save") { ok ->
+                if (ok) setAside(keep) else {
+                    cartNote = "Checkout was stopped: a product without a tick could not be moved to \"Saved for later\"."
+                }
+            }
+        } else if (lines.mapTo(HashSet()) { it.asin } != keep) {
+            cartNote = "Checkout was stopped: the cart has changed in the meantime. Please look at it again."
+            Diag.note("checkout: stopped, cart is not the ticked one, ${lines.size} lines instead of ${keep.size}")
+        } else goCheckout()
+    }
+
+    fun gift() = press(GIFT, GIFT)
+
+    fun selectAll() {
+        if (!ownTicks) return press("all", "all")
+        val all = cart?.items?.map { it.asin }?.toSet() ?: return
+        untick(if (all.any { it in out }) out - all else out + all)
+    }
+
+    fun group(id: String) = press(id, "group")
+
+    var sorting by mutableStateOf(false) // the small window "Sort" stands over the cart
+
+    fun sort(name: String) {
+        sorting = false
+        if (cart?.sorts?.any { it.on && it.name == name } != true) press(name, "sort")
+    }
+
+    /** Presses a button of Amazon's cart and waits until the cart really has changed. */
+    private fun press(id: String, what: String, then: (Boolean) -> Unit = {}) {
+        if (busy.isNotEmpty()) return
+        busy = id
+        cartNote = ""
+        fun lines() = cart?.let { c -> listOf(c.items.map { Triple(it.id, it.quantity, it.tick) }, c.saved.map { it.id }, c.gift, c.select, c.sorts, c.groups) }
         val before = lines()
         val at = now()
-        basket.press(what, line.id) { ok ->
+        basket.press(what, id) { ok ->
             if (!ok) {
                 busy = ""
                 cartNote = "Change \"$what\": the button was not found on Amazon's page."
                 Diag.note("cart $what: no button")
+                then(false)
             } else {
-                watch(line.id) {
-                    val done = lines() != before
+                watch(id) {
+                    val done = if (what == "save") cart?.items?.none { it.id == id } == true else lines() != before
                     if (done) {
                         busy = ""
                         Diag.note("cart $what: OK in ${now() - at} ms")
+                        then(true)
                     }
                     done
                 }
             }
         }
         main.postDelayed({
-            if (busy == line.id) {
+            if (busy == id) {
                 busy = ""
                 Diag.note("cart $what: no answer in 12 s")
                 loadCart()
                 cartNote = "Change \"$what\": Amazon did not confirm it within 12 seconds."
+                then(false)
             }
         }, 12_000)
     }
@@ -1060,12 +1217,30 @@ class Shop(private val kept: SharedPreferences, make: (String, (Engine, JSONObje
         if (kindOf(basket) != "cart") loadCart()
     }
 
+    /** The person is near the end of the cart: let Amazon's page fetch its rows of other products. */
+    fun cartSeen() {
+        if (kindOf(basket) == "cart" && (top as? Page.Web)?.engine !== basket) basket.reveal(1f)
+    }
+
     fun loadCart() {
         cartNote = ""
         basket.load(CART)
     }
 
     fun checkout() {
+        val lines = cart?.items ?: emptyList()
+        val aside = if (ownTicks) lines.filter { it.asin in out } else emptyList()
+        if (aside.isEmpty()) return goCheckout()
+        if (busy.isNotEmpty() || aside.size == lines.size) return
+        Diag.note("checkout: ${aside.size} of ${lines.size} lines without a tick go to saved for later first")
+        if (kindOf(basket) != "cart") {
+            loadCart()
+            cartNote = "The cart was loaded again. Please press checkout once more."
+        } else if (aside.any { !it.save }) cartNote = "Checkout was stopped: Amazon has no \"Save for later\" for a product without a tick. Please delete it or tick it."
+        else setAside(lines.filter { it.asin !in out }.mapTo(HashSet()) { it.asin })
+    }
+
+    private fun goCheckout() {
         leftCart = false
         showWeb(basket, "Checkout", "checkout")
         Diag.note("checkout: opened, signed in = $signedIn")
@@ -1086,6 +1261,12 @@ class Shop(private val kept: SharedPreferences, make: (String, (Engine, JSONObje
         sawSignIn = false
         showWeb(account, "Sign in", "signin")
         account.load(signInUrl.ifEmpty { ORDERS })
+    }
+
+    fun join() {
+        sawSignIn = false
+        showWeb(account, "Create an account", "signin")
+        account.load(joinUrl)
     }
 
     fun orders() {
@@ -1145,6 +1326,10 @@ class Shop(private val kept: SharedPreferences, make: (String, (Engine, JSONObje
 
     /** False = nothing left to go back to, so the app may close. */
     fun back(): Boolean {
+        if (sorting) {
+            sorting = false
+            return true
+        }
         if (film != null) {
             film = null
             return true
@@ -1261,6 +1446,8 @@ class Shop(private val kept: SharedPreferences, make: (String, (Engine, JSONObje
                 }
             }
             e === results && t == "search" -> gotResults(o)
+            e === mall && t == "signin" && open?.engine !== e -> shelfNote = "Amazon asks to sign in first."
+            e === results && searching && open?.engine !== e && complete && (t == "other" || t == "shelf") && BROWSE.containsMatchIn(Uri.parse(asked).path ?: "") -> noList(t)
             e === results && searching && open?.engine !== e && complete -> between(e, o)
             e === front && t == "home" -> gotHome(o)
             e === front && complete && cards == null && open?.engine !== e -> between(e, o)
@@ -1305,15 +1492,29 @@ class Shop(private val kept: SharedPreferences, make: (String, (Engine, JSONObje
         }
     }
 
+    /** A "Shop all" address that turned out to have no list of products: a store page opens in our store screen, anything else as Amazon's own page. */
+    private fun noList(t: String) {
+        val url = asked
+        val name = label
+        Diag.note("shop all: no list there, but $t")
+        searching = false
+        if (top is Page.Results) stack.removeAt(stack.lastIndex)
+        if (t == "shelf") visit(url, name) else page(name, url)
+    }
+
+    private fun resultOf(o: JSONObject) = Item(
+        o.getString("asin"), o.optString("title"), o.optString("price"), o.optString("rating"), o.optString("reviews"), o.optString("bought"),
+        o.optString("delivery"), o.optString("badge"), o.optString("photo"), o.optBoolean("sponsored"), o.optString("typical"),
+        color = o.optString("color"), dots = o.dots(), brand = o.optString("brand"),
+    )
+
     private fun gotResults(o: JSONObject) {
         if (loadedFor !== list || !o.optString("query").equals(list.words, ignoreCase = true) || o.optInt("page", 1) != pageNo) return
         val have = items.mapTo(HashSet()) { it.asin }
-        val fresh = o.optJSONArray("items").objects().filter { have.add(it.getString("asin")) }.map {
-            Item(
-                it.getString("asin"), it.optString("title"), it.optString("price"), it.optString("rating"), it.optString("reviews"), it.optString("bought"),
-                it.optString("delivery"), it.optString("badge"), it.optString("photo"), it.optBoolean("sponsored"), it.optString("typical"),
-                color = it.optString("color"), dots = it.dots(), brand = it.optString("brand"),
-            )
+        val fresh = o.optJSONArray("items").objects().filter { have.add(it.getString("asin")) }.map(::resultOf)
+        if (pageNo == 1 && list.film == null) o.optJSONObject("film")?.let {
+            list.film = AdFilm(it.getString("url"), it.optString("photo"), it.optBoolean("sound"), resultOf(it.getJSONObject("item")))
+            Diag.note("results: film ad after ${since(results)} ms, with sound ${it.optBoolean("sound")}")
         }
         if (fresh.isNotEmpty() && !firstSeen) {
             firstSeen = true
@@ -1322,14 +1523,25 @@ class Shop(private val kept: SharedPreferences, make: (String, (Engine, JSONObje
         if (fresh.isNotEmpty()) note = "" // it came after all, so no red box any more
         grid = o.optBoolean("grid")
         val buttons = o.optJSONArray("filters").objects().map(::filter)
-        if (buttons.isNotEmpty() && buttons != list.raw) {
+        if (o.optBoolean("shopAll")) {
+            if (!list.shopAll) Diag.note("shop all: our own list, ${buttons.size} buttons, ${o.optInt("all")} products")
+            list.shopAll = true
+            filters = buttons
+            panel = o.optJSONArray("panel").objects().map(::filter)
+            total = o.optString("total")
+            if (list.marks == list.done) {
+                list.done = leaves(buttons + panel).filter { it.on }.mapTo(LinkedHashSet()) { it.url }
+                list.marks = list.done
+            }
+            if (searching && fresh.isEmpty() && items.isNotEmpty()) return // still waiting for the next ones
+        } else if (buttons.isNotEmpty() && buttons != list.raw) {
             list.raw = buttons
             filters = keep(filters, named(buttons))
         }
         val more = o.optJSONArray("ideas").objects().map(::filter)
         if (more.isNotEmpty()) ideas = more
         val rows = o.optJSONArray("panel").objects().map(::filter)
-        if (rows.isNotEmpty()) {
+        if (rows.isNotEmpty() && !list.shopAll) {
             val now = named(rows)
             val there = leaves(now).flatMapTo(HashSet()) { it.parts() }
             panel = keep(panel, now)
@@ -1338,7 +1550,7 @@ class Shop(private val kept: SharedPreferences, make: (String, (Engine, JSONObje
         }
         items.addAll(fresh)
         if (o.optString("ready") == "loading") return
-        next = o.optString("next")
+        next = o.optString("next").let { if (it == MORE && list.stuck > 1) "" else it }
         if (searching) {
             searching = false
             Diag.note("search page $pageNo: text complete after ${since(results)} ms, ${items.size} in list, priced ${items.count { it.price.isNotEmpty() }}, more = ${next.isNotEmpty()}")
@@ -1349,13 +1561,23 @@ class Shop(private val kept: SharedPreferences, make: (String, (Engine, JSONObje
 
     private fun filter(o: JSONObject): Filter = Filter(o.optString("name"), o.optString("url"), o.optBoolean("on"), o.optJSONArray("options").objects().map(::filter))
 
+    private fun way(o: JSONObject) = Way(
+        o.optString("name"), o.optString("url"), o.optString("photo"), o.optString("price"), o.optString("sub"), o.optString("off"), o.optDouble("shape", 1.0).toFloat(), o.optBoolean("light"),
+    )
+
     private fun gotHome(o: JSONObject) {
         val got = o.optJSONArray("cards").objects().map { c ->
             Card(
                 c.optBoolean("big"), c.optString("title"), c.optString("sub"), c.optBoolean("light"), c.optString("url"), c.optBoolean("ad"),
-                c.optJSONArray("items").objects().map { Way(it.optString("name"), it.optString("url"), it.optString("photo"), it.optString("price")) },
+                c.optJSONArray("items").objects().map(::way), c.optString("photo"), c.optString("sign"), c.optString("film"), c.optString("note"), c.optString("ground"), c.optLong("ends"),
+                c.optJSONObject("foot")?.let(::way), c.optString("under"),
             )
-        }
+        }.distinctBy { it.big to it.key }
+        o.optJSONArray("links").objects().map(::way).let { if (it.isNotEmpty()) shops = it }
+        o.optString("join").let { if (it.isNotEmpty()) joinUrl = it }
+        val left = "${o.optJSONArray("left")}"
+        if (left != homeLeft && left.length > 2) Diag.note("home: ${got.size} sections, not shown (Amazon's own names): ${left.take(300)}")
+        homeLeft = left
         if (got.isNotEmpty()) {
             if (cards == null) Diag.note("home: first ${got.size} cards after ${since(front)} ms")
             homeNote = ""
@@ -1426,15 +1648,25 @@ class Shop(private val kept: SharedPreferences, make: (String, (Engine, JSONObje
         }
     }
 
+    private fun cartLine(o: JSONObject) = CartItem(
+        o.getString("id"), o.getString("asin"), o.optString("title"), o.optString("price"), o.optString("quantity"), o.optString("photo"),
+        o.words("facts"), o.optString("deal"), o.optString("off"), o.optString("was"), o.optString("unit"), o.optBoolean("prime"), o.optString("delivery"), o.optString("day"),
+        o.optString("returns"), o.optString("stock"), o.optBoolean("few"), o.words("options"), o.optBoolean("save"), o.opt("tick") as? Boolean, o.optString("group"), o.optString("by"),
+    )
+
     private fun gotCart(o: JSONObject) {
         if (o.optString("ready") == "loading") return
-        val c = Cart(
-            o.optJSONArray("items").objects().map {
-                CartItem(it.getString("id"), it.getString("asin"), it.optString("title"), it.optString("price"), it.optString("quantity"), it.optString("photo"))
-            }.distinctBy { it.id },
-            o.optString("subtotal"), o.optBoolean("checkout"),
+        val whole = Cart(
+            o.optJSONArray("items").objects().map(::cartLine).distinctBy { it.id },
+            o.optString("subtotal"), o.optBoolean("checkout"), o.optJSONArray("saved").objects().map(::cartLine).distinctBy { it.id }, o.opt("gift") as? Boolean, o.optString("hint"),
+            o.optJSONArray("more").objects().map { x ->
+                Others(x.optString("title"), false, x.optJSONArray("items").objects().map { Item(it.getString("asin"), it.optString("title"), it.optString("price"), it.optString("rating"), it.optString("reviews"), "", "", "", it.optString("photo"), false) })
+            }.distinctBy { it.title },
+            o.optString("select"), o.optJSONArray("sorts").objects().map(::filter), o.optJSONArray("groups").objects().map { CartGroup(it.getString("id"), it.optString("name"), it.optString("count"), it.opt("on") as? Boolean) }.distinctBy { it.id }, o.words("notes").distinct(),
         )
-        if (cart != c) Diag.note("cart: ${c.items.size} lines, count $count, checkout button ${c.checkout}, after ${since(basket)} ms")
+        sent = whole
+        val c = ticked(whole)
+        if (cart != c) Diag.note("cart: ${c.items.size} lines, ${c.saved.size} saved, ${c.more.size} rows below, tick boxes ${c.items.count { it.tick != null }}, select ${c.select}, ways to sort ${c.sorts.size}${o.optString("sortKind").let { if (it.isEmpty()) "" else " (sort is $it)" }}, groups ${c.groups.size}, notes ${c.notes.size}, gift ${c.gift}, count $count, checkout button ${c.checkout}, after ${since(basket)} ms")
         if (cart == null) cartNote = "" // the cart itself had failed and is here now; a failed change stays visible
         cart = c
         if (checkoutWanted && c.checkout) {

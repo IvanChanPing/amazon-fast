@@ -139,6 +139,13 @@ class Engine(
         settle(10_000)
     }
 
+    /** The person has come to big picture `n` of the home page. */
+    fun swipe(n: Int) {
+        wake()
+        web?.evaluateJavascript("window.fastSwipe&&fastSwipe($n)", null)
+        settle(10_000)
+    }
+
     fun load(url: String) {
         asked = url
         fresh = false

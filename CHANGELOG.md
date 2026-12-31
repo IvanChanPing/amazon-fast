@@ -1,5 +1,44 @@
 # Changelog
 
+## 0.8.3 - 2026-12-31
+- Film ads play at the top of the results, silent until you want the sound, with their product below
+- "Keep shopping for" puts only products you opened under "Recently viewed"
+- Products with a promotion open from "Shop all" pages
+
+## 0.8.2 - 2026-12-31
+- "Keep shopping for" has the right headings
+- The bar at the bottom marks the cart on Lists, Buy Again and Keep shopping for
+- No more empty "Ends in" label on products
+
+## 0.8.1 - 2026-12-31
+- Cart: every product has a tick box, with "Select all" and "Deselect all"; the subtotal and checkout count only the ticked ones
+- Products without a tick move to "Saved for later" when you check out
+
+## 0.8.0 - 2026-12-31
+- "Shop all" pages behind the pictures on the home page open as our own list, with their filters
+- Cart: select all, sort, headings by category, labels and round buttons like Amazon's app
+- Lists, Buy Again and Keep shopping for are pages of our own, one tap from the cart
+- Products without a price say "See options"
+
+## 0.7.0 - 2026-12-31
+- New cart: discount and usual price, delivery day, free returns, stock, "bought in past month", best seller and deal labels
+- The checkout button stays at the top while you scroll
+- Save things for later and move them back, share a product, send the order as a gift
+- Lists and Buy Again are one tap away at the top of the cart
+- Suggestions for other products under the cart
+- "Shop all" links on the home page open as our own list
+
+## 0.6.10 (2026-12-31)
+- Headings on the big pictures no longer run into the picture.
+- The pause button of a big picture with products no longer covers a product.
+
+## 0.6.9 (2026-12-31)
+- The home page now shows what Amazon shows that day, also kinds of sections it has never seen before: tall cards to swipe, countdowns, large pictures, four products inside a big picture, links without pictures.
+- The big pictures show the right picture, change by themselves and go round, and some of them are films with a pause button.
+- More sections and more big pictures load while you scroll and swipe.
+- All links from the row at the top of Amazon's page, such as Whole Foods, Pharmacy, Music, Gift Cards and Books.
+- "Create an account" under the sign-in button.
+
 ## 0.6.8 (2026-12-31)
 - Photo viewer: the photo itself now grows out of the page and goes back into it. The old one no longer stays behind and fades away, and tall photos no longer jump at the start and at the end.
 - Pull a photo up or down to close it; it follows your finger and goes back into its place.

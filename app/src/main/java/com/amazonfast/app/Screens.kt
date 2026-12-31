@@ -22,11 +22,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
@@ -201,7 +199,7 @@ private val Money = Regex("^(\\D*)([\\d,]+)(?:\\.(\\d+))?(.*)$")
 
 /** "$9.99" as Amazon writes it: small sign, big number, small cents. */
 @Composable
-internal fun Price(p: String, big: TextUnit, small: TextUnit) {
+internal fun Price(p: String, big: TextUnit, small: TextUnit, bold: Boolean = false) {
     val m = Money.find(p)
     if (m == null) {
         if (p.isNotEmpty()) T(p, big)
@@ -209,7 +207,7 @@ internal fun Price(p: String, big: TextUnit, small: TextUnit) {
     }
     Row(Modifier.semantics(true) { contentDescription = p }) {
         T(m.groupValues[1], small, m = Modifier.padding(top = 3.dp))
-        T(m.groupValues[2], big)
+        T(m.groupValues[2], big, bold = bold)
         T(m.groupValues[3], small, m = Modifier.padding(top = 3.dp))
     }
 }
@@ -257,13 +255,13 @@ internal fun Ahead(photo: String) {
 }
 
 @Composable
-internal fun Photo(url: String, m: Modifier, before: String = "", scale: ContentScale = ContentScale.Fit, drawn: () -> Unit = {}, shape: (Float) -> Unit = {}) { // `shape` hears width : height, `drawn` that there is something to see
+internal fun Photo(url: String, m: Modifier, before: String = "", scale: ContentScale = ContentScale.Fit, at: Alignment = Alignment.Center, drawn: () -> Unit = {}, shape: (Float) -> Unit = {}) { // `shape` hears width : height, `drawn` that there is something to see
     val ctx = LocalPlatformContext.current
     val ask = remember(url, before) { // `before` = a smaller copy already on screen; it stays until this one is ready and then turns into it
         ImageRequest.Builder(ctx).data(url.ifEmpty { null }).memoryCacheKey(url.ifEmpty { null }).placeholderMemoryCacheKey(before.ifEmpty { null }).crossfade(180).build()
     }
     AsyncImage(
-        ask, null, m, contentScale = scale,
+        ask, null, m, alignment = at, contentScale = scale,
         onLoading = { if (it.painter != null) drawn() },
         onSuccess = {
             drawn()
@@ -363,62 +361,4 @@ internal fun Choices(c: Choice, chosen: String, choose: (String) -> Unit) {
             }
         }
     }
-}
-
-/** Cart: subtotal and yellow checkout button on top, then a card per item with - number + and Delete. A deleted line fades out and the others close up. */
-@Composable
-private fun InCart(s: Shop) {
-    val c = s.cart
-    val list = rememberLazyListState()
-    Smooth("cart", list)
-    LazyColumn(Modifier.fillMaxSize(), list, contentPadding = PaddingValues(12.dp, 14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        item("sum") {
-            Column(Modifier.animateItem(glide(220), glide(280), glide(160)), Arrangement.spacedBy(10.dp)) {
-                Soft(if (c != null && c.items.isNotEmpty()) "full" else if (c != null) "empty" else if (s.cartNote.isEmpty()) "waiting" else "", Modifier.fillMaxWidth()) { state ->
-                    when (state) {
-                        "waiting" -> Column(Modifier.breathe(), Arrangement.spacedBy(12.dp)) {
-                            Box(Modifier.size(190.dp, 26.dp).background(Wait, RoundedCornerShape(4.dp)))
-                            Box(Modifier.fillMaxWidth().height(44.dp).background(Wait, CircleShape))
-                            repeat(2) { Box(Modifier.fillMaxWidth().height(136.dp).background(Wait, RoundedCornerShape(6.dp))) }
-                        }
-                        "empty" -> T("Your cart is empty.", 20.sp, bold = true)
-                        "full" -> if (c != null) Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Row(verticalAlignment = Alignment.Bottom) {
-                                T("Subtotal ", 20.sp)
-                                Rolling(c.subtotal) { T(it, 20.sp, bold = true) }
-                            }
-                            val n = s.count ?: c.items.size
-                            YellowButton("Proceed to checkout ($n ${if (n == 1) "item" else "items"})", c.checkout && s.busy.isEmpty()) { s.checkout() }
-                        }
-                    }
-                }
-                val why = lastOf(s.cartNote)
-                Shown(s.cartNote.isNotEmpty()) { Failed("CART FAILED", why, { s.cartFallback() }) { s.loadCart() } }
-                Shown(s.signedIn == false) { WhiteButton("Sign in to see your own cart") { s.signIn() } }
-            }
-        }
-        items(c?.items ?: emptyList(), key = { it.id }) { i ->
-            val fly = "cart ${i.id}"
-            Row(Modifier.animateItem(glide(220), glide(280), glide(200)).fillMaxWidth().border(1.dp, Edge, RoundedCornerShape(8.dp)).padding(8.dp)) {
-                Box(Modifier.size(120.dp).clickable { s.open(i.asin, Item(i.asin, i.title, i.price, "", "", "", "", "", i.photo, false), fly) }.background(Pale, RoundedCornerShape(6.dp)).padding(6.dp)) { Photo(i.photo, Modifier.fillMaxSize().flies(fly)) }
-                Column(Modifier.weight(1f).padding(start = 12.dp), Arrangement.spacedBy(6.dp)) {
-                    T(i.title, 15.sp, lines = 3, m = Modifier.clickable { s.open(i.asin, Item(i.asin, i.title, i.price, "", "", "", "", "", i.photo, false), fly) })
-                    T(i.price, 18.sp, bold = true)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Row(Modifier.border(3.dp, Gold, CircleShape), verticalAlignment = Alignment.CenterVertically) {
-                            Step("-", "One less") { s.change(i, "less") }
-                            Box(if (s.busy == i.id) Modifier.breathe() else Modifier) { Rolling(i.quantity, Modifier.widthIn(min = 28.dp)) { T(it, 16.sp, bold = true, center = true) } }
-                            Step("+", "One more") { s.change(i, "more") }
-                        }
-                        Box(Modifier.height(44.dp).clickable(role = Role.Button) { s.change(i, "delete") }.padding(horizontal = 14.dp), Alignment.Center) { T("Delete", 14.sp, Link) }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun Step(sign: String, name: String, tap: () -> Unit) {
-    Box(Modifier.size(44.dp, 40.dp).clickable(role = Role.Button, onClick = tap).semantics { contentDescription = name }, Alignment.Center) { T(sign, 20.sp) }
 }

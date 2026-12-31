@@ -89,6 +89,14 @@ internal fun StorePage(s: Shop, page: Page.Store) {
     val ctx = LocalContext.current
     Smooth("store", list)
     val bar = if (you.isNotEmpty()) 2 else 1 // place of the white bar in the page
+    val mine = s.isMine(page) // Lists, Buy Again, Keep shopping for: the cart's tabs instead of the store's bar
+    val tab = if (page.url.contains("/mh")) "Keep shopping for" else if (page.url.contains("/hz/")) "Lists" else "Buy Again"
+    val closed = mine && tab != "Keep shopping for" && got == null && (s.signedIn == false || (s.signedIn == null && s.shelfNote.startsWith("Amazon asks"))) // only for people who are signed in
+    val was = remember(page.url) { booleanArrayOf(false) }
+    LaunchedEffect(page.url, closed) { // just signed in: now the page can be fetched
+        if (was[0] && !closed && got == null) s.fetchShelf(page.url)
+        was[0] = closed
+    }
 
     val shown = remember { arrayOf(page.url) }
     LaunchedEffect(page.url) { // another page of the store starts right under the bar
@@ -106,14 +114,17 @@ internal fun StorePage(s: Shop, page: Page.Store) {
     Box(Modifier.fillMaxSize()) {
     LazyColumn(Modifier.fillMaxSize(), list, contentPadding = PaddingValues(bottom = 20.dp)) {
         if (you.isNotEmpty()) item("tabs") { Tabs(move(), page.url == you, { s.turn(root.ifEmpty { page.url }) }) { s.turn(you) } }
-        item("hero") {
+        if (mine) {
+            item("cart tabs") { CartTabs(s, tab) }
+            item("name") { T(got?.title?.ifEmpty { null } ?: tab, 21.sp, bold = true, lines = 2, m = Modifier.appear().padding(start = 12.dp, end = 12.dp, top = 14.dp, bottom = 6.dp)) }
+        } else item("hero") {
             Box(move().fillMaxWidth(), Alignment.Center) {
                 val shape = frame?.heroShape ?: 0f
                 if (frame != null && frame.hero.isNotEmpty()) Photo(frame.hero, Modifier.appear().fillMaxWidth().aspectRatio(if (shape > 0) shape else 5f).background(Pale), scale = ContentScale.Crop)
                 else T(frame?.title?.ifEmpty { null } ?: page.name, 21.sp, bold = true, center = true, lines = 2, m = Modifier.appear().padding(horizontal = 20.dp, vertical = 17.dp))
             }
         }
-        stickyHeader("bar") { StoreBar(s, page, frame, first, root) }
+        if (!mine) stickyHeader("bar") { StoreBar(s, page, frame, first, root) }
 
         got?.parts?.forEachIndexed { n, part ->
             val key = "${page.url} $n"
@@ -158,12 +169,18 @@ internal fun StorePage(s: Shop, page: Page.Store) {
                 }
             }
         }
-        if (s.shelfNote.isNotEmpty() && got == null) item("failed") { Box(move().padding(14.dp)) { Failed("STORE PAGE FAILED", s.shelfNote, { s.storeFallback() }) { s.fetchShelf(page.url) } } }
+        if (closed) item("sign in") {
+            Column(move().padding(12.dp), Arrangement.spacedBy(12.dp)) {
+                T("Sign in to see this page.", 16.sp)
+                YellowButton("Sign in") { s.signIn() }
+            }
+        }
+        else if (s.shelfNote.isNotEmpty() && got == null) item("failed") { Box(move().padding(14.dp)) { Failed("STORE PAGE FAILED", s.shelfNote, { s.storeFallback() }) { s.fetchShelf(page.url) } } }
         else if (got?.done != true || got.left > 0) item("waiting") {
             Column(move().breathe().padding(12.5.dp), Arrangement.spacedBy(10.dp)) {
                 (if (got == null) listOf(167, 167, 230) else listOf(167)).forEach { Box(Modifier.fillMaxWidth().height(it.dp).background(Wait, RoundedCornerShape(4.dp))) }
             }
-        } else item("end") {
+        } else if (!mine) item("end") {
             Column(move().fillMaxWidth().padding(top = 34.dp, bottom = 30.dp), Arrangement.spacedBy(16.dp), Alignment.CenterHorizontally) {
                 if (!first) Row(Modifier.clickable(role = Role.Button) { s.turn(root) }.padding(10.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
                     T("Back to home", 16.sp, Link)
@@ -390,7 +407,7 @@ private fun Goods(s: Shop, i: Item, fly: String, m: Modifier, high: Int) {
                 if (it.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically) {
                     if (now.off.isNotEmpty() && !now.off.endsWith("off")) T(now.off + " ", 19.sp, Red)
                     Price(it, 21.sp, 12.sp)
-                    if (now.deal.isNotEmpty() && now.typical.isNotEmpty()) BasicText(now.typical, Modifier.padding(start = 6.dp), words(12.5.sp, Grey).copy(textDecoration = TextDecoration.LineThrough), maxLines = 1)
+                    if (now.typical.isNotEmpty()) BasicText(now.typical, Modifier.padding(start = 6.dp), words(12.5.sp, Grey).copy(textDecoration = TextDecoration.LineThrough), maxLines = 1)
                 } else T("See options", 14.sp, Link)
             }
             if (now.delivery.isNotEmpty()) T(now.delivery, 12.5.sp, lines = 2)

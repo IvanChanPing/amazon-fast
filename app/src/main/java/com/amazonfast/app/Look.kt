@@ -262,7 +262,7 @@ internal fun BottomBar(s: Shop) {
         Page.Account -> 1
         Page.InCart -> 2
         Page.Menu -> 3
-        else -> 0
+        else -> if (s.isMine(s.top)) 2 else 0 // Lists, Buy Again and Keep shopping for stand beside the cart
     }
     val x by animateFloatAsState(at.toFloat(), glide(240), label = "tab")
     Row(

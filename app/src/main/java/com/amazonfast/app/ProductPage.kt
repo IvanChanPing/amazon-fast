@@ -431,7 +431,7 @@ private fun Films(all: List<Film>, play: (Film) -> Unit) {
 
 /** One row of other products to swipe through: photo, title, stars, price. "Sponsored" stays written where Amazon writes it. */
 @Composable
-private fun OtherProducts(s: Shop, r: Others, name: String, tap: (Item, String) -> Unit) {
+internal fun OtherProducts(s: Shop, r: Others, name: String, tap: (Item, String) -> Unit) {
     Column(Modifier.appear().padding(top = 6.dp), Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             T(r.title, 17.sp, bold = true, m = Modifier.weight(1f, false))
