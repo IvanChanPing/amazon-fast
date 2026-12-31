@@ -40,13 +40,10 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.boundsInRoot
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -99,7 +96,8 @@ internal fun Detail(s: Shop, page: Page.Detail) {
         }.distinctUntilChanged().collect { if (it > 0) s.seen(page.asin, it / 10f) }
     }
     LaunchedEffect(page.asin) { if (pager.currentPage > 0) pager.scrollToPage(0) }
-    val shown = s.zoom?.at
+    val place = remember { Place() }
+    val shown = s.zoom?.takeIf { it.from === place }?.at
     LaunchedEffect(shown) { if (shown != null && shown != pager.currentPage) pager.scrollToPage(shown) } // the page follows the photo viewer
 
     // As in Amazon's app: past the button, scrolling down puts Add to Cart where the bottom bar stands, scrolling up brings the bar back.
@@ -126,14 +124,13 @@ internal fun Detail(s: Shop, page: Page.Detail) {
                 }
             }
             item("photos") {
-                val place = remember { arrayOf(Rect.Zero) }
                 Column {
                     if (photos.isEmpty()) Box(Modifier.breathe().fillMaxWidth().height(350.dp).background(Wait, RoundedCornerShape(8.dp))) else HorizontalPager(
-                        pager, Modifier.fillMaxWidth().height(350.dp).onGloballyPositioned { place[0] = it.boundsInRoot() },
+                        pager, Modifier.fillMaxWidth().height(350.dp).standsAt(place),
                         flingBehavior = PagerDefaults.flingBehavior(pager, snapAnimationSpec = glide(280)),
                     ) { n ->
                         photos.getOrNull(n)?.let { url ->
-                            val m = Modifier.fillMaxSize().clickable { if (p != null) s.zoom = Zoom(photos, n, place[0]) }
+                            val m = Modifier.fillMaxSize().away(place, n) { s.zoom }.clickable(null, null) { if (p != null) s.zoom = Zoom(photos, n, place) } // growing is its answer to the finger
                             if (n == 0) Photo(url, m.flies(page.fly), before) else Photo(url, m)
                         }
                     }

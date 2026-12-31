@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.8 (2026-12-31)
+- Photo viewer: the photo itself now grows out of the page and goes back into it. The old one no longer stays behind and fades away, and tall photos no longer jump at the start and at the end.
+- Pull a photo up or down to close it; it follows your finger and goes back into its place.
+- Closing while a photo is enlarged also lands exactly in its place, and the quick look shows the photo you ended on.
+
 ## 0.6.7 (2026-12-30)
 - Today's Deals: the groups (Lightning Deals, Outlet and so on) stay at the top while you scroll, and the featured cards no longer have empty space.
 - The running time on deals no longer disturbs screen readers.

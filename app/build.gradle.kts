@@ -10,8 +10,8 @@ android {
         applicationId = "com.amazonfast.app"
         minSdk = 26
         targetSdk = 37
-        versionCode = 17
-        versionName = "0.6.7"
+        versionCode = 18
+        versionName = "0.6.8"
     }
     buildFeatures { compose = true }
     buildTypes {

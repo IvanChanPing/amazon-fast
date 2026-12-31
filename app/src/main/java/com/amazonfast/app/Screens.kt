@@ -175,7 +175,7 @@ fun Screens(s: Shop) {
             s.quick?.let { key(it) { QuickLook(s, it) } }
             s.market?.let { key(it) { SellerSheet(s, it) } }
             s.album?.let { if (albumFits()) key(it) { AlbumSheet(s, it) } }
-            s.zoom?.let { key(it) { Viewer(s, it) } }
+            s.zoom?.let { key(it) { Viewer(it) { s.zoom = null } } }
             val film = remember { arrayOfNulls<Film>(1) } // stays while the player slides away
             s.film?.let { film[0] = it }
             Shown(s.film != null, Modifier.fillMaxSize(), slideInVertically(glide(320)) { it }, slideOutVertically(tween(260)) { it }) { film[0]?.let { key(it) { Player(it) { s.film = null } } } }
@@ -257,14 +257,20 @@ internal fun Ahead(photo: String) {
 }
 
 @Composable
-internal fun Photo(url: String, m: Modifier, before: String = "", scale: ContentScale = ContentScale.Fit, shape: (Float) -> Unit = {}) { // `shape` hears width : height
+internal fun Photo(url: String, m: Modifier, before: String = "", scale: ContentScale = ContentScale.Fit, drawn: () -> Unit = {}, shape: (Float) -> Unit = {}) { // `shape` hears width : height, `drawn` that there is something to see
     val ctx = LocalPlatformContext.current
     val ask = remember(url, before) { // `before` = a smaller copy already on screen; it stays until this one is ready and then turns into it
         ImageRequest.Builder(ctx).data(url.ifEmpty { null }).memoryCacheKey(url.ifEmpty { null }).placeholderMemoryCacheKey(before.ifEmpty { null }).crossfade(180).build()
     }
     AsyncImage(
         ask, null, m, contentScale = scale,
-        onSuccess = { shape(it.result.image.width / it.result.image.height.coerceAtLeast(1).toFloat()) },
+        onLoading = { if (it.painter != null) drawn() },
+        onSuccess = {
+            drawn()
+            val r = it.result.image.width / it.result.image.height.coerceAtLeast(1).toFloat()
+            shapes[url] = r
+            shape(r)
+        },
         onError = { if (url.isNotEmpty()) Diag.note("photo failed: ${it.result.throwable}".take(200)) },
     )
 }

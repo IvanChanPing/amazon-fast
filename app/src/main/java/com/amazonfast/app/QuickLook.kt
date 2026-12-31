@@ -24,15 +24,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.boundsInRoot
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Velocity
@@ -119,9 +116,11 @@ private fun ColumnScope.Glance(s: Shop, q: Quick) {
     LaunchedEffect(q.asin) { if (pager.currentPage > 0) pager.scrollToPage(0) }
 
     Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(start = 14.dp, end = 14.dp, bottom = 14.dp), Arrangement.spacedBy(9.dp)) {
-        val place = remember { arrayOf(Rect.Zero) }
-        HorizontalPager(pager, Modifier.fillMaxWidth().height(270.dp).onGloballyPositioned { place[0] = it.boundsInRoot() }, flingBehavior = PagerDefaults.flingBehavior(pager, snapAnimationSpec = glide(280))) { n ->
-            photos.getOrNull(n)?.let { Photo(it, Modifier.fillMaxSize().clickable { if (p != null) s.zoom = Zoom(photos, n, place[0]) }, if (n == 0) before else "") }
+        val place = remember { Place() }
+        val shown = s.zoom?.takeIf { it.from === place }?.at
+        LaunchedEffect(shown) { if (shown != null && shown != pager.currentPage) pager.scrollToPage(shown) } // the sheet follows the photo viewer
+        HorizontalPager(pager, Modifier.fillMaxWidth().height(270.dp).standsAt(place), flingBehavior = PagerDefaults.flingBehavior(pager, snapAnimationSpec = glide(280))) { n ->
+            photos.getOrNull(n)?.let { Photo(it, Modifier.fillMaxSize().away(place, n) { s.zoom }.clickable(null, null) { if (p != null) s.zoom = Zoom(photos, n, place) }, if (n == 0) before else "") }
         }
         Row(Modifier.fillMaxWidth().height(12.dp), Arrangement.Center, Alignment.CenterVertically) {
             if (photos.size > 1) Row(Modifier.appear()) {

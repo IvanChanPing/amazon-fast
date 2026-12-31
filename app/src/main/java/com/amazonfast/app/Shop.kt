@@ -48,10 +48,16 @@ data class Filter(val name: String, val url: String, val on: Boolean, val option
 class Found(val box: Rect, val asins: List<String>)
 /** What Amazon suggests while typing, with a small picture. */
 data class Hint(val words: String, val photo: String)
-/** The full-screen photo viewer: which photos, which one, and where on the screen the tapped photo stood. */
-class Zoom(val photos: List<String>, start: Int, val from: Rect) {
+/** Where photos stand in a page: the whole box, and the part of it that the list or the bar does not cut off. One object for each place. */
+class Place {
+    var box = Rect.Zero
+    var seen = Rect.Zero
+}
+/** The full-screen photo viewer: which photos, which one, and the place in the page the tapped photo comes from and goes back to. */
+class Zoom(val photos: List<String>, start: Int, val from: Place) {
     var at by mutableIntStateOf(start)
     var open by mutableStateOf(true) // false = it is on its way back into the page
+    var there by mutableStateOf(false) // the viewer really has the photo to draw; until then the page keeps its own
 }
 /** The quick look (QuickLook.kt): which product it shows now and what its card already knew. `open` = false while it goes down again. */
 class Quick(val from: Item) {
